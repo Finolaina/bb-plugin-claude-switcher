@@ -9,7 +9,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chooseAccount,
-  RESET_TOGETHER_MS,
+  RESET_JITTER_MS,
   teamSpendsFirst,
   type AccountUsage,
   type ChoiceOptions,
@@ -404,12 +404,28 @@ describe("teamSparesReserve: the cuts (2026-12-10)", () => {
     expect(chooseAccount([roomy, seat(CUT + 1)], fable)?.account).toBe("u");
   });
 
-  it("(iii): Fable resetting up to RESET_TOGETHER_MS before the weekly is in, 1 ms more is out", () => {
+  it("(iii): Fable resetting up to 2 s before the weekly is in, 1 ms more is out", () => {
+    expect(RESET_JITTER_MS).toBe(2_000);
     expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR)], fable)?.account).toBe("t");
     // The provider reports the two a second apart (2026-12-10 read).
     expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR - 1_000)], fable)?.account).toBe("t");
-    expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR - RESET_TOGETHER_MS)], fable)?.account).toBe("t");
-    expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR - RESET_TOGETHER_MS - 1)], fable)?.account).toBe("u");
+    expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR - 2_000)], fable)?.account).toBe("t");
+    expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR - 2_000 - 1)], fable)?.account).toBe("u");
+  });
+
+  it("REV-R3-001: weekly 99 % at 20 min, Fable 99 % resetting 10 min earlier: out", () => {
+    // Before the fix (10 min of slack) it went to the Team: at Fable's reset
+    // a new Fable window would spend the point of old weekly kept for Opus.
+    const r3: AccountUsage = {
+      name: "t",
+      blocked: false,
+      team: true,
+      session: win(10, NOW + 2 * HOUR),
+      weekly: win(99, NOW + 20 * 60 * 1_000),
+      models: { Fable: win(99, NOW + 10 * 60 * 1_000) },
+    };
+    expect(teamSpendsFirst(r3, NOW)).toBe(true);
+    expect(chooseAccount([roomy, r3], fable)?.account).toBe("u");
   });
 
   it("no Fable window on the Team seat: last, as before", () => {

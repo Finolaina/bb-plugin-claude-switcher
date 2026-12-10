@@ -273,6 +273,16 @@ export function spendsReservedWeekly(
 export const RESET_TOGETHER_MS = 10 * 60 * 1_000;
 
 /**
+ * How much earlier than the general weekly the reserved model's own window
+ * may reset and still count as resetting with it in teamSparesReserve: the
+ * provider reports the two a second apart (read of 2026-12-10: 17:59:59 and
+ * 18:00:00). Seconds, not RESET_TOGETHER_MS: a window of minutes lets a new
+ * reserved-model window spend the old weekly kept for Opus before the reset
+ * (inspection r3, REV-R3-001).
+ */
+export const RESET_JITTER_MS = 2_000;
+
+/**
  * Whether the reserved model's own window is spent (100 %) until the general
  * weekly resets with it: what is left of the weekly is lost at that reset,
  * so a turn in another model spends nothing the reserved model needs (Aitor
@@ -436,8 +446,8 @@ function roomTier(account: AccountUsage, options: ChoiceOptions): number {
  * hoy, mira si tienes que corregir el swicthcer»): with the clock and a share
  * set, a turn in the reserved model, the seat in the step of 0.2.55
  * (teamSpendsFirst), a window of the reserved model that does not reset
- * before the weekly (RESET_TOGETHER_MS of slack: the provider reports the two
- * a second apart), and weekly enough for both: once the reserved
+ * before the weekly (RESET_JITTER_MS, 2 seconds of slack: the provider
+ * reports the two a second apart), and weekly enough for both: once the reserved
  * model spends all it has left there (`share` points of weekly a point;
  * measured 0.51 on a Team seat, cuenta nuestra), what is left still covers
  * what Opus would spend until the reset at the pace of teamLosesWeekly; never
@@ -460,7 +470,7 @@ export function teamSparesReserve(
   if (
     own === undefined ||
     own.resetsAt === null ||
-    own.resetsAt + RESET_TOGETHER_MS < reset
+    own.resetsAt + RESET_JITTER_MS < reset
   )
     return false;
   const opusNeeds =
