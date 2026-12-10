@@ -363,6 +363,12 @@ describe("Fable with its seats full (B4): the Team seat that would lose weekly b
     ).toEqual({ kind: "move", account: "uG", why: "current-full" });
   });
 
+  it("t1 with a read not fresh (stale): uG", () => {
+    const seats = { ...SEATS, uV: 0, t1: 1 };
+    const accounts = read().map((a) => (a.name === "t1" ? { ...a, stale: true as const } : a));
+    expect(decidePlacement(full(seats, { accounts }))).toEqual({ kind: "move", account: "uG", why: "current-full" });
+  });
+
   it("t1 saved for the user, uG not: uG", () => {
     const seats = { ...SEATS, uV: 0, t1: 1 };
     expect(
@@ -410,6 +416,10 @@ describe("teamSparesReserve: the cuts (2026-12-10)", () => {
     expect(
       chooseAccount([roomy, { ...seat(2 * HOUR), models: {} }], fable)?.account,
     ).toBe("u");
+  });
+
+  it("a read not fresh (stale): last, as before", () => {
+    expect(chooseAccount([roomy, { ...seat(2 * HOUR), stale: true }], fable)?.account).toBe("u");
   });
 
   it("saved for the user (background work): after an Ultra that is not", () => {

@@ -439,7 +439,8 @@ function roomTier(account: AccountUsage, options: ChoiceOptions): number {
  * before the weekly (strictly), and weekly enough for both: once the reserved
  * model spends all it has left there (`share` points of weekly a point;
  * measured 0.51 on a Team seat, cuenta nuestra), what is left still covers
- * what Opus would spend until the reset at the pace of teamLosesWeekly. A
+ * what Opus would spend until the reset at the pace of teamLosesWeekly; never
+ * on a read not fresh (`stale`). A
  * project placed there stays after the reset like any other (no rule takes
  * it off: a project that can run is not moved).
  */
@@ -451,7 +452,8 @@ export function teamSparesReserve(
   const share = options.reserveShare;
   if (now === undefined || share === undefined || !choosingReserve(options))
     return false;
-  if (!teamSpendsFirst(account, now)) return false;
+  // A read not fresh gives no room, as in opusRoom (Codex inspect r1 REV-001).
+  if (account.stale === true || !teamSpendsFirst(account, now)) return false;
   const reset = account.weekly.resetsAt!;
   const own = modelWindow(account, options.reserveModel!);
   if (own === undefined || own.resetsAt === null || own.resetsAt < reset)
