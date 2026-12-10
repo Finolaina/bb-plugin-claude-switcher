@@ -9,6 +9,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chooseAccount,
+  RESET_TOGETHER_MS,
   teamSpendsFirst,
   type AccountUsage,
   type ChoiceOptions,
@@ -403,13 +404,12 @@ describe("teamSparesReserve: the cuts (2026-12-10)", () => {
     expect(chooseAccount([roomy, seat(CUT + 1)], fable)?.account).toBe("u");
   });
 
-  it("(iii), strictly: Fable resetting with the weekly is in, 1 ms before it is out", () => {
-    expect(
-      chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR)], fable)?.account,
-    ).toBe("t");
-    expect(
-      chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR - 1)], fable)?.account,
-    ).toBe("u");
+  it("(iii): Fable resetting up to RESET_TOGETHER_MS before the weekly is in, 1 ms more is out", () => {
+    expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR)], fable)?.account).toBe("t");
+    // The provider reports the two a second apart (2026-12-10 read).
+    expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR - 1_000)], fable)?.account).toBe("t");
+    expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR - RESET_TOGETHER_MS)], fable)?.account).toBe("t");
+    expect(chooseAccount([roomy, seat(2 * HOUR, 2 * HOUR - RESET_TOGETHER_MS - 1)], fable)?.account).toBe("u");
   });
 
   it("no Fable window on the Team seat: last, as before", () => {

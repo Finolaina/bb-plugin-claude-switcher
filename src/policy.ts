@@ -436,7 +436,8 @@ function roomTier(account: AccountUsage, options: ChoiceOptions): number {
  * hoy, mira si tienes que corregir el swicthcer»): with the clock and a share
  * set, a turn in the reserved model, the seat in the step of 0.2.55
  * (teamSpendsFirst), a window of the reserved model that does not reset
- * before the weekly (strictly), and weekly enough for both: once the reserved
+ * before the weekly (RESET_TOGETHER_MS of slack: the provider reports the two
+ * a second apart), and weekly enough for both: once the reserved
  * model spends all it has left there (`share` points of weekly a point;
  * measured 0.51 on a Team seat, cuenta nuestra), what is left still covers
  * what Opus would spend until the reset at the pace of teamLosesWeekly; never
@@ -456,7 +457,11 @@ export function teamSparesReserve(
   if (account.stale === true || !teamSpendsFirst(account, now)) return false;
   const reset = account.weekly.resetsAt!;
   const own = modelWindow(account, options.reserveModel!);
-  if (own === undefined || own.resetsAt === null || own.resetsAt < reset)
+  if (
+    own === undefined ||
+    own.resetsAt === null ||
+    own.resetsAt + RESET_TOGETHER_MS < reset
+  )
     return false;
   const opusNeeds =
     ((reset - now) / (TEAM_SESSION_HOURS * 3_600_000 * TEAM_SPEND_SLACK)) *
