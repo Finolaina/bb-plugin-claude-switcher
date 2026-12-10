@@ -273,6 +273,16 @@ export function spendsReservedWeekly(
 export const RESET_TOGETHER_MS = 10 * 60 * 1_000;
 
 /**
+ * How much earlier than the general weekly the reserved model's own window
+ * may reset and still count as resetting with it in teamSparesReserve: the
+ * provider reports the two a second apart (read of 2026-12-10: 17:59:59 and
+ * 18:00:00). Seconds, not RESET_TOGETHER_MS: a window of minutes lets a new
+ * reserved-model window spend the old weekly kept for Opus before the reset
+ * (inspection r3, REV-R3-001).
+ */
+export const RESET_JITTER_MS = 2_000;
+
+/**
  * Whether the reserved model's own window is spent (100 %) until the general
  * weekly resets with it: what is left of the weekly is lost at that reset,
  * so a turn in another model spends nothing the reserved model needs (Aitor
@@ -430,6 +440,48 @@ function roomTier(account: AccountUsage, options: ChoiceOptions): number {
   return room === null ? 0 : -Math.floor(room / ROOM_TIER);
 }
 
+/**
+ * Whether a Team seat takes the reserved model before a Max or Ultra
+ * (2026-12-10; Aitor: «hay una con fable que tiene todavía y se reinicia
+ * hoy, mira si tienes que corregir el swicthcer»): with the clock and a share
+ * set, a turn in the reserved model, the seat in the step of 0.2.55
+ * (teamSpendsFirst), a window of the reserved model that does not reset
+ * before the weekly (RESET_JITTER_MS, 2 seconds of slack: the provider
+ * reports the two a second apart), and weekly enough for both: once the reserved
+ * model spends all it has left there (`share` points of weekly a point;
+ * measured 0.51 on a Team seat, cuenta nuestra), what is left still covers
+ * what Opus would spend until the reset at the pace of teamLosesWeekly; never
+ * on a read not fresh (`stale`). A
+ * project placed there stays after the reset like any other (no rule takes
+ * it off: a project that can run is not moved).
+ */
+export function teamSparesReserve(
+  account: AccountUsage,
+  options: ChoiceOptions,
+): boolean {
+  const now = options.now;
+  const share = options.reserveShare;
+  if (now === undefined || share === undefined || !choosingReserve(options))
+    return false;
+  // A read not fresh gives no room, as in opusRoom (Codex inspect r1 REV-001).
+  if (account.stale === true || !teamSpendsFirst(account, now)) return false;
+  const reset = account.weekly.resetsAt!;
+  const own = modelWindow(account, options.reserveModel!);
+  if (
+    own === undefined ||
+    own.resetsAt === null ||
+    own.resetsAt + RESET_JITTER_MS < reset
+  )
+    return false;
+  const opusNeeds =
+    ((reset - now) / (TEAM_SESSION_HOURS * 3_600_000 * TEAM_SPEND_SLACK)) *
+    TEAM_SESSION_WEEKLY_POINTS;
+  return (
+    100 - account.weekly.usedPercent - share * (100 - own.usedPercent) >=
+    opusNeeds
+  );
+}
+
 function rank(
   account: AccountUsage,
   options: ChoiceOptions,
@@ -450,12 +502,16 @@ function rank(
   // After every Team seat comes first, also before the day's pace (Codex
   // R047-R2-001): it only ever sets a held model apart.
   // The reserved model on a Team seat spends the weekly Opus runs on: last
-  // (reparto-fable PLAN §A row 2), and only with a share set.
+  // (reparto-fable PLAN §A row 2), and only with a share set; first, before
+  // a Max or Ultra, where that weekly is lost at the reset and the reserved
+  // model's whole window fits (teamSparesReserve, 2026-12-10).
   const reserveOnTeam =
     options.reserveShare !== undefined &&
     choosingReserve(options) &&
     account.team === true
-      ? 1
+      ? teamSparesReserve(account, options)
+        ? -1
+        : 1
       : 0;
   return [
     afterTeams(account, options) ? 1 : 0,
@@ -483,7 +539,8 @@ function rank(
  * savedForUser). Then accounts out of the reserved model first (when reserving), then those
  * that spend no weekly window for the model (Team seats), then (with a
  * share set, see ChoiceOptions.reserveShare) a Team seat last for the
- * reserved model and the opusRoom tier, then (with the clock) a Team seat
+ * reserved model (first where teamSparesReserve) and the opusRoom tier,
+ * then (with the clock) a Team seat
  * that would lose weekly at its reset with session left (teamSpendsFirst),
  * then the lowest
  * session quarter, then the closest deadline for the model, then lowest

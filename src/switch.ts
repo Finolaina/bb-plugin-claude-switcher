@@ -19,6 +19,7 @@ import {
   RESET_TOGETHER_MS,
   spendsReservedWeekly,
   teamLosesWeekly,
+  teamSparesReserve,
   type AccountUsage,
   type Choice,
   type ChoiceOptions,
@@ -993,12 +994,24 @@ export function decidePlacement(input: PlacementInput): PlacementDecision {
     // The reserved model with a share set (0.2.48): a Max or Ultra seat
     // first, a Team seat only with none, and not for seats for all: the
     // server then asks for one seat, which a Max or Ultra may have (B4).
+    // Before them, apart, a Team seat where that weekly is lost at the reset
+    // and Fable fits (teamSparesReserve, 2026-12-10), unless saved for the
+    // user: then it is left to the last pick, after any Max or Ultra with a
+    // seat, saved or not (chooseAccount would put it before a saved one).
     const choice = holdsForReserve(options)
       ? (pick(roomy.filter((a) => !afterTeams(a, options))) ??
         pick(destinationTeamSeats(input)) ??
         (input.seatsWantedOnly === true && wanted > 1 ? null : pick(roomy)))
       : choosingReserve(options) && options.reserveShare !== undefined
-        ? (pick(roomy.filter((a) => a.team !== true)) ??
+        ? (pick(
+            roomy.filter(
+              (a) =>
+                a.team === true &&
+                teamSparesReserve(a, options) &&
+                input.savedForUser?.(a.name) !== true,
+            ),
+          ) ??
+          pick(roomy.filter((a) => a.team !== true)) ??
           (input.seatsWantedOnly === true && wanted > 1 ? null : pick(roomy)))
         : pick(roomy);
     return choice === null

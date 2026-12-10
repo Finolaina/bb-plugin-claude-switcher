@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.2.56] - 2026-12-10
+
+### Cambiado
+
+- **En Fable, la Team que va a perder cuota en su reinicio va antes que las
+  Ultra.** Aitor, 2026-12-10: «hay una con fable que tiene todavía y se
+  reinicia hoy, mira si tienes que corregir el swicthcer», y aprobó «¿Arreglo
+  el cambiador de cuentas para que, en Fable, una cuenta Team que está a punto
+  de renovarse se use antes que las Ultra?». Medido ese día a las 09:53
+  (cuenta nuestra): con una plaza libre en la Team que se reiniciaba a las
+  12:00 con 17 puntos de Fable sin gastar, un turno de Fable iba antes a dos
+  Ultra, porque desde la 0.2.48 (B2) una Team va siempre la última para Fable
+  y ese escalón va antes que el de la 0.2.55. Ahora `rank()` da `-1` en ese
+  escalón a la Team de `teamSparesReserve`: la del escalón de la 0.2.55
+  (`teamSpendsFirst`), con ventana de Fable que no se renueva antes que la
+  semanal (2 s de holgura, `RESET_JITTER_MS`: el proveedor da las dos con
+  1 s de desfase) y con semanal para los dos: tras gastar Fable todo lo
+  que le queda allí (`reserveShare` puntos de semanal por punto de Fable;
+  medido 0,51 en una Team), lo que queda cubre lo que Opus gastaría hasta el
+  reinicio al ritmo de `teamLosesWeekly` (10 puntos cada 7,5 h). Lo mismo con
+  las plazas llenas (B4): esa Team va en un grupo aparte antes que las Ultra,
+  salvo si está guardada para el usuario (`savedForUser`). Sin reloj, sin
+  `reserveShare`, para Opus, Sonnet o Haiku, el orden no cambia. [techo: un
+  proyecto que se queda en esa Team después del reinicio gasta semanal nueva
+  sin volver a evaluarse, como hoy los Fable que acaban en una Team sin Ultra
+  libre; decisión de Aitor del 2026-12-10, «Sigue con versión simple»; se ve
+  en `health --json` como plazas usadas y Fable que sube en esa Team después
+  de su `semana.vuelve`.] Revisión del plan: Astra r1-r3 (APPROVED en la r3); del código: Codex
+  inspect r1-r3 (APPROVED en la r2, la r3 sin high) y revisión independiente
+  sin high. La holgura de 2 s cierra el medium REV-R3-001 de la r3 (con 10
+  min, un Fable que se renovaba antes podía gastar la semanal vieja guardada
+  para Opus), con tests del corte y sin otra ronda.
+
 ## [0.2.55] - 2026-11-19
 
 ### Cambiado
