@@ -6,6 +6,8 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.56] - 2026-12-10
+
 ### Cambiado
 
 - **En Fable, la Team que va a perder cuota en su reinicio va antes que las
@@ -31,7 +33,11 @@ project uses [Semantic Versioning](https://semver.org/).
   sin volver a evaluarse, como hoy los Fable que acaban en una Team sin Ultra
   libre; decisión de Aitor del 2026-12-10, «Sigue con versión simple»; se ve
   en `health --json` como plazas usadas y Fable que sube en esa Team después
-  de su `semana.vuelve`.] Revisión del plan: Astra r1-r3 (APPROVED en la r3).
+  de su `semana.vuelve`.] Revisión del plan: Astra r1-r3 (APPROVED en la r3); del código: Codex
+  inspect r1-r3 (APPROVED en la r2, la r3 sin high) y revisión independiente
+  sin high. La holgura de 2 s cierra el medium REV-R3-001 de la r3 (con 10
+  min, un Fable que se renovaba antes podía gastar la semanal vieja guardada
+  para Opus), con tests del corte y sin otra ronda.
 
 ## [0.2.55] - 2026-11-19
 
