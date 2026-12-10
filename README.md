@@ -503,7 +503,14 @@ quarter, while its session is under 75 %: what it has left (100 − weekly),
 at 10 points a 5-hour session and times 1.5, takes at least as long as
 there is until its reset (0.2.55;
 `bb claude-switcher health` says which, with `gastaAntes` and
-`semanalPorGastar` in `--json`). A Max or Ultra account that
+`semanalPorGastar` in `--json`). A turn in the preferred model, with
+`reserveShare` set, goes to a Team seat after every Max or Ultra account
+that can run it, except the Team seat in that step whose weekly also holds
+the preferred model's whole window (at `reserveShare` points a point) and
+what Opus would spend until the reset: that one goes first, with its
+preferred-model window resetting no earlier than 10 minutes before the
+weekly and a fresh read (`teamSparesReserve`, 2026-12-10). A project placed
+there stays after the reset like any other. A Max or Ultra account that
 keeps the preferred model is
 never chosen for another model, not even as the last resort: on a Max
 account the weekly and the preferred model's window reset together, so

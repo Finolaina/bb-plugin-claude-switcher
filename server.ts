@@ -726,7 +726,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       type: "number",
       label: "Weekly the preferred model spends per point of its own window",
       description:
-        "How many points of a Max or Ultra account's general weekly one point of the preferred model's own window spends (about 0.5 for Fable, our own count from a week of reads, ±40 %). With it, the room another model has on an account is (100 − weekly) − this × (100 − preferred): the preferred model goes to the account with the most such room, in steps of 10 points, and to a Team seat last; below 0, the account reaches 100 % of its weekly with the preferred model left unspent.",
+        "How many points of a Max or Ultra account's general weekly one point of the preferred model's own window spends (about 0.5 for Fable, our own count from a week of reads, ±40 %). With it, the room another model has on an account is (100 − weekly) − this × (100 − preferred): the preferred model goes to the account with the most such room, in steps of 10 points, and to a Team seat last, except one that would lose weekly at its reset and keeps weekly for the preferred model's whole window and for Opus until then (teamSparesReserve), which goes first; below 0, the account reaches 100 % of its weekly with the preferred model left unspent.",
       default: 0.5,
     },
     // PLAN §B3 (reparto-fable, 2026-11-07); 20 is our own count, not a measure.
