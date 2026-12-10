@@ -996,7 +996,8 @@ export function decidePlacement(input: PlacementInput): PlacementDecision {
     // server then asks for one seat, which a Max or Ultra may have (B4).
     // Before them, apart, a Team seat where that weekly is lost at the reset
     // and Fable fits (teamSparesReserve, 2026-12-10), unless saved for the
-    // user: then rank() puts it after the others, as in chooseAccount.
+    // user: then it is left to the last pick, after any Max or Ultra with a
+    // seat, saved or not (chooseAccount would put it before a saved one).
     const choice = holdsForReserve(options)
       ? (pick(roomy.filter((a) => !afterTeams(a, options))) ??
         pick(destinationTeamSeats(input)) ??
