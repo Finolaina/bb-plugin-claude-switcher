@@ -508,7 +508,7 @@ there is until its reset (0.2.55;
 that can run it, except the Team seat in that step whose weekly also holds
 the preferred model's whole window (at `reserveShare` points a point) and
 what Opus would spend until the reset: that one goes first, with its
-preferred-model window resetting no earlier than 10 minutes before the
+preferred-model window resetting no earlier than 2 seconds before the
 weekly and a fresh read (`teamSparesReserve`, 2026-12-10). A project placed
 there stays after the reset like any other. A Max or Ultra account that
 keeps the preferred model is

@@ -19,7 +19,8 @@ project uses [Semantic Versioning](https://semver.org/).
   y ese escalón va antes que el de la 0.2.55. Ahora `rank()` da `-1` en ese
   escalón a la Team de `teamSparesReserve`: la del escalón de la 0.2.55
   (`teamSpendsFirst`), con ventana de Fable que no se renueva antes que la
-  semanal (sin holgura) y con semanal para los dos: tras gastar Fable todo lo
+  semanal (2 s de holgura, `RESET_JITTER_MS`: el proveedor da las dos con
+  1 s de desfase) y con semanal para los dos: tras gastar Fable todo lo
   que le queda allí (`reserveShare` puntos de semanal por punto de Fable;
   medido 0,51 en una Team), lo que queda cubre lo que Opus gastaría hasta el
   reinicio al ritmo de `teamLosesWeekly` (10 puntos cada 7,5 h). Lo mismo con
