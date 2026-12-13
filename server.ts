@@ -3535,6 +3535,61 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     }
   }
 
+  // ---- CLAUDE_CONFIG_DIR on each machine --------------------------------
+  // The project's variable holds this machine's path and bb keeps one value
+  // for every machine, so on another host it names a directory that is not
+  // there. Each Claude Code command gets the account's directory under the
+  // home of the host it runs on: hosts.directory without a path lists that
+  // host's home (bb's daemon answers `path ?? os.homedir()`). The variable
+  // stays the record of the account; this only overrides its value.
+  // Terminals and env setup hooks do not get contributions.
+  const hostHomes = new Map<string, Promise<string>>();
+  function hostHome(hostId: string): Promise<string> {
+    let home = hostHomes.get(hostId);
+    if (home === undefined) {
+      home = bb.sdk.hosts.directory({ hostId }).then((d) => d.directory);
+      // A failed read is asked again by the next command.
+      home.catch(() => hostHomes.delete(hostId));
+      hostHomes.set(hostId, home);
+    }
+    return home;
+  }
+  bb.providers.experimental_contributeEnv(
+    "claude-code",
+    async ({ projectId, hostId }) => {
+      if (projectId === null) return [];
+      if (accounts.length === 0) await discover();
+      const at = await projectAccount(projectId);
+      if (at.account === null) return [];
+      const dir = accounts.find((a) => a.name === at.account)?.configDir;
+      if (dir === null || dir === undefined) return [];
+      const home = deps.accountsIo.home.replace(/\/+$/, "");
+      if (!dir.startsWith(`${home}/`)) {
+        bb.log.warn(
+          `${ENV_VAR} of project ${projectId} not set for host ${hostId}: ${dir} is not under this machine's home (${home}), so it has no place on another host`,
+        );
+        return [];
+      }
+      let there: string;
+      try {
+        there = (await hostHome(hostId)).replace(/\/+$/, "");
+      } catch (error) {
+        bb.log.warn(
+          `${ENV_VAR} of project ${projectId} not set for host ${hostId}: its home directory could not be read (${error instanceof Error ? error.message : String(error)}); the command gets the project's value, ${dir}`,
+        );
+        return [];
+      }
+      return [
+        {
+          name: ENV_VAR,
+          value: there + dir.slice(home.length),
+          reason: `Claude Switcher: account ${at.account} under this machine's home`,
+          recordValue: true,
+        },
+      ];
+    },
+  );
+
   // ---- Provider usage panel source -------------------------------------
   bb.rpc.register(
     usageSourceRpcContract,
