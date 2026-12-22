@@ -137,21 +137,23 @@ describe("a wait past the date finds the Ultra reserved again (GASTO-003)", () =
   const limitedUntil = (name: string) => (name === "u" ? NOW + 4 * HOUR : null);
 
   it("while a turn waits before it starts", () => {
-    const wait = (hours: number) =>
+    const wait = (until: number) =>
       reserveWait(
         place({
           currentAccount: "out",
           accounts,
           limitedUntil,
-          spend: spendTill(hours),
+          spend: { until, room: 15, at: NOW },
         }),
       )?.account;
-    expect(wait(74)).toBe("u");
-    expect(wait(1)).toBe("t");
+    // Sent RESET_BUFFER_MS (15 s) after the Ultra frees, with no jitter.
+    const sent = NOW + 4 * HOUR + 15_000;
+    expect(wait(sent + 1)).toBe("u");
+    expect(wait(sent)).toBe("t");
   });
 
   it("after a failure", () => {
-    const sentTo = (hours: number) =>
+    const sentTo = (until: number, random: number) =>
       decideSwitch({
         ...rules,
         failure: makeTurnFailedEvent({
@@ -174,11 +176,38 @@ describe("a wait past the date finds the Ultra reserved again (GASTO-003)", () =
         noTeamTakes: () => false,
         limitedUntil,
         maximumWaitMs: null,
-        random: 0,
-        spend: spendTill(hours),
+        random,
+        spend: { until, room: 15, at: NOW },
       });
-    expect(sentTo(74)).toMatchObject({ kind: "wait", account: "u" });
-    expect(sentTo(1)).toMatchObject({ kind: "wait", account: "t" });
+    // 15 s of buffer and the jitter drawn, 0 or 15 of its 30 s (GASTO-016).
+    for (const [random, ms] of [[0, 15_000], [0.5, 30_000]] as const) {
+      const sent = NOW + 4 * HOUR + ms;
+      expect(sentTo(sent + 1, random)).toMatchObject({ kind: "wait", account: "u", sendAt: sent });
+      expect(sentTo(sent, random)).toMatchObject({ kind: "wait", account: "t", sendAt: NOW + 5 * HOUR + ms });
+    }
+  });
+});
+
+describe("the rescue of a thread left in error", () => {
+  it("with the date open a marked Ultra is no target; closed, marks count for nothing there, as before", () => {
+    const rescue = (accounts: AccountUsage[], marked: string, spend?: PlacementInput["spend"]) =>
+      decideSwitch({
+        ...rules,
+        failure: makeTurnFailedEvent({ threadId: "thr-1", requestId: "creq_1", errorInfo: { category: "rate-limit", providerCode: "usage_limit_reached", httpStatusCode: 429 }, rateLimits: null }),
+        stuck: true,
+        currentAccount: "out",
+        accounts: [team("out", 100, 50), ...accounts],
+        preferredModel: "Opus",
+        noTeamTakes: () => false,
+        limitedUntil: (name) => (name === marked ? NOW + HOUR : null),
+        maximumWaitMs: null,
+        random: 0,
+        spend,
+      });
+    const both = [ultra("u", 10, 10, 60), team("t", 0, 10)];
+    expect(rescue(both, "", spendTill(74))).toMatchObject({ kind: "switch", account: "u" });
+    expect(rescue(both, "u", spendTill(74))).toMatchObject({ kind: "switch", account: "t" });
+    expect(rescue([team("t", 0, 10)], "t")).toMatchObject({ kind: "switch", account: "t" });
   });
 });
 

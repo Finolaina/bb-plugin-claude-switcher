@@ -21,11 +21,12 @@ alguien esperando. De los 100 últimos movimientos de proyecto, 39 fueron por un
 ## Cambio
 
 1. Ajuste nuevo `spendUntil` (texto, por defecto ""): fecha ISO 8601 CON zona. Vacío = apagado. Un texto que no es una
-   fecha con zona = apagado y un aviso en el registro. Pasada la fecha, apagado sin que nadie haga nada.
+   fecha con zona, o un día que no existe (30 de febrero, GASTO-015), = apagado y un aviso en el registro. Pasada la fecha, apagado sin que nadie haga nada.
 2. Viaja como dato, no como booleano: `ChoiceOptions.spend = { until, room, at }`. `until`, la fecha; `room`, el
    `opusOverflowRoom` CONFIGURADO; `at`, la hora para la que se juzga. Lo pone `reserveOf()` con `at` = ahora. Donde se
    proyecta una espera (`reservedFor`, la espera de `decideSwitch`, `reserveWait`) se juzga con `at` = hora de envío:
-   una espera que cruza la caducidad encuentra la Ultra ya reservada (GASTO-003). Abierto si `at < until`: en el
+   una espera que cruza la caducidad encuentra la Ultra ya reservada (GASTO-003). Es la hora exacta: con
+   el margen y el retardo sorteado tras un fallo, sin retardo antes de un turno (GASTO-016). Abierto si `at < until`: en el
    instante de la fecha ya está cerrado.
 3. `opensToSpend(cuenta, opciones)`, función nueva: con `spend` abierto, `room` < 100, un turno de Opus o Sonnet (solo
    esos dos nombres, GASTO-006) apartado de la reserva (`holdsForReserve`), una Max/Ultra con `opusRoom` >= `spend.room`.
@@ -45,8 +46,12 @@ alguien esperando. De los 100 últimos movimientos de proyecto, 39 fueron por un
 7. El cambio anticipado (`aheadTargets`) descarta también las cuentas con marca de límite vigente
    (`limitedUntil(nombre, modelo, proyecto)`), como la colocación (GASTO-002). La cuenta de origen se sigue evaluando.
    Cierra además TEAMRESET-001, apuntado en la 0.2.55, con el modo encendido o apagado.
-   Tras compartir las sesiones (hasta 2 s) y antes de escribir, `moveAhead` vuelve a mirar por `stillValid` que el
-   destino no tenga marca y siga siendo admisible con la hora y los ajustes de ese momento (GASTO-010).
+   Tras compartir las sesiones (hasta 2 s) y antes de escribir, `moveAhead` repite por `stillValid` la misma decisión
+   solo con ese destino: marca, plaza, umbral, ajustes y hora de ese momento (GASTO-010, GASTO-017). El cambio tras un
+   fallo, el rescate del refresco y la espera adelantada miran que no haya marca nueva en el destino ni haya acabado el
+   modo (`stands`, GASTO-018).
+   Un turno de Opus o Sonnet no arranca en una cuenta con marca vigente, tampoco en una Ultra ni sin otra alternativa:
+   espera (`teamOut`, GASTO-014).
    La cola donde espera un turno (`otherThatRuns`, medidas y Team sin leer) descarta las cuentas con marca (GASTO-008).
    El rescate de un hilo en error (`decideSwitch` con `stuck`) respeta las marcas cuando el modo está abierto para ese
    turno; cerrado, juzga por las lecturas como hoy (GASTO-009).
@@ -54,7 +59,8 @@ alguien esperando. De los 100 últimos movimientos de proyecto, 39 fueron por un
 9. `health`: línea `gasto abierto hasta <fecha>` y campo JSON `gasto: {hasta, activo}`. Con el modo abierto, el texto de una Team
    que pierde semanal no dice «va primero»: decide el ritmo (GASTO-013). `gastaAntes` sigue siendo la regla ordinaria.
 10. Orden de solo lectura `bb claude-switcher spend`: estado del modo y orden de cuentas para un turno de Opus con el
-    modo apagado y encendido. No cambia nada; es la prueba en seco.
+    modo apagado y encendido, con las Team que solo se conocen por su login (GASTO-019). No cambia nada; es la prueba en
+    seco.
 
 Encender: `bb plugin config claude-switcher set spendUntil 2026-12-25T12:00:00+01:00`.
 Apagar: `bb plugin config claude-switcher unset spendUntil`.

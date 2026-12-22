@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chooseAccount,
+  parseSpendUntil,
   type AccountUsage,
   type ChoiceOptions,
   type UsageWindow,
@@ -142,6 +143,13 @@ describe("with `spendUntil` ahead, Opus and Sonnet spend the Ultras too (2026-12
     ).toEqual(["t", "last"]);
   });
 
+  it("an Ultra out of Fable below the room still takes its place by rate", () => {
+    // 10 left, under the room of 15, in 5 h: 2 an hour against 0.39.
+    expect(
+      order([team("t", 0, 0, 150), ultra("spent", 90, 100, 5)], opus()),
+    ).toEqual(["spent", "t"]);
+  });
+
   it("cut: a Team seat at 75 % of its session goes last, at 74 % its rate decides", () => {
     const u = ultra("u", 60, 60, 140);
     expect(order([team("t", 74, 0, 50), u], opus())).toEqual(["t", "u"]);
@@ -182,6 +190,15 @@ describe("with `spendUntil` ahead, Opus and Sonnet spend the Ultras too (2026-12
     expect(
       order([u], opus({ preferredModel: "Fable", reserveModel: "Opus" })),
     ).toEqual([]);
+  });
+
+  it("a day that does not exist is no date (GASTO-015)", () => {
+    const at = (day: string) => parseSpendUntil(`${day}T12:00:00+01:00`);
+    expect(at("2026-12-25")).toBe(UNTIL);
+    for (const day of ["2027-02-29", "2028-02-30", "2027-04-31", "2027-13-01", "2027-01-00"])
+      expect([day, at(day)]).toEqual([day, null]);
+    for (const day of ["2028-02-29", "2027-04-30", "2027-01-31"])
+      expect([day, at(day)]).not.toEqual([day, null]);
   });
 
   it("an account out of quota or without a free seat stays out", () => {

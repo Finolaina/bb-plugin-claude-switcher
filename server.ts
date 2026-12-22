@@ -3046,11 +3046,24 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     if (known === undefined || known.unknown === true) return false;
     const sendBy =
       Math.max(at, deps.now()) + RESET_BUFFER_MS + RESET_JITTER_MS;
-    // The date of `spendUntil` too, as the turn is sent (GASTO-003).
+    // The date of `spendUntil` too, as the turn is sent (GASTO-003): `at` is
+    // a send time already, its buffer and jitter in it (GASTO-016).
     return spendsReservedWeekly(
       settle(known, sendBy),
-      judgedAt({ preferredModel: model, ...reserveOf(projectId) }, sendBy),
+      judgedAt({ preferredModel: model, ...reserveOf(projectId) }, Math.max(at, deps.now())),
     );
+  }
+  /**
+   * For applyAccount's stillValid: the move to `name` decided now still
+   * stands once the sessions are shared (up to SESSIONS_LIMIT_MS). False
+   * with a mark on it that was not there, or lasts longer, or with
+   * `spendUntil` ended meanwhile (GASTO-018).
+   */
+  function stands(name: string, model: string, projectId: string): () => boolean {
+    const mark = limitedUntil(name, model, projectId) ?? 0;
+    const open = spendOpen(deps.now());
+    return () =>
+      (limitedUntil(name, model, projectId) ?? 0) <= mark && spendOpen(deps.now()) === open;
   }
 
   /**
@@ -4599,16 +4612,20 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // until it nears a limit (Aitor 2026-11-05, (b); code-reviewer r4).
     if (pins.get(projectId) === fromName) return;
     const now = deps.now();
-    const decision = decideAhead({
-      currentAccount: fromName,
-      accounts: aheadTargets(projectId, fromName, model, now),
-      preferredModel: model,
-      ...reserveOf(projectId),
-      threshold,
-      freeSeats,
-      ...paceFilter(isBackground(thread)),
-      now,
-    });
+    const decide = (only?: string) =>
+      decideAhead({
+        currentAccount: fromName,
+        accounts: aheadTargets(projectId, fromName, model, deps.now()).filter(
+          (a) => only === undefined || a.name === only || a.name === fromName,
+        ),
+        preferredModel: model,
+        ...reserveOf(projectId),
+        threshold: aheadThreshold(model),
+        freeSeats,
+        ...paceFilter(isBackground(thread)),
+        now: deps.now(),
+      });
+    const decision = decide();
     if (decision.kind === "keep") return;
     // Nor over another automatic move of the project under way (a
     // dispatch's, its variable still being written): this read predates it.
@@ -4627,20 +4644,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         forThread: thread.id,
         keepPin: otherModel(model),
         // The sessions are shared first, up to SESSIONS_LIMIT_MS: a 429 of
-        // another project may have marked the target, or `spendUntil` ended,
-        // meanwhile (GASTO-010).
-        stillValid: () => {
-          const at = deps.now();
-          const target = measuredAccounts(model).find((a) => a.name === decision.account);
-          return (
-            target !== undefined &&
-            limitedUntil(target.name, model, projectId) === null &&
-            chooseAccount([settle(target, at)], {
-              preferredModel: model,
-              ...reserveOf(projectId),
-            }) !== null
-          );
-        },
+        // another project may have marked the target or taken its last seat,
+        // or `spendUntil` or this kind of move ended, meanwhile: the same
+        // decision again, with that target only (GASTO-010, GASTO-017).
+        stillValid: () => decide(decision.account).kind === "move",
       }))
     )
       return;
@@ -5186,10 +5193,12 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // OPUS-0236-R2-001).
     const seen = activity.get(projectId) ?? 0;
     const ended = turnEnds.get(projectId) ?? 0;
+    const standing = stands(decision.account, model, projectId);
     if (
       !(await applyAccount(projectId, accountOrDefault(decision.account), from, {
         keepPin: otherModel(model),
         stillValid: () =>
+          standing() &&
           (activity.get(projectId) ?? 0) === seen &&
           (turnEnds.get(projectId) ?? 0) === ended &&
           modelOfProject(projectId) === model,
@@ -5702,16 +5711,22 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * needs, and `model` is held off such an account (see holdsForReserve),
    * as measured now or, unmeasured, as its login says.
    */
-  /** `name` is a Team seat measured unable to run `model`, a model held off the reserve. */
+  /**
+   * `name` cannot take a turn in `model`, a model held off the reserve: a
+   * Team seat measured unable to run it, or any account with a mark standing
+   * for it. An Ultra too: blockedOff lets a turn start with no other account
+   * able, and the marked Ultra would only fail it again (GASTO-014).
+   */
   function teamOut(name: string, model: string, projectId?: string): boolean {
     if (!heldModel(model)) return false;
     const usage = measuredAccounts(model).find((a) => a.name === name);
-    if (usage === undefined || usage.unknown === true || usage.team !== true)
-      return false;
-    const settled = settle(usage, deps.now());
+    if (usage === undefined || usage.unknown === true) return false;
     // A mark standing for the model: out whatever its read says, as in the
     // placement (Astra r8 medium 1).
-    return limitedUntil(name, model, projectId) !== null || !(isUsable(settled) && canRunModel(settled, model));
+    if (limitedUntil(name, model, projectId) !== null) return true;
+    if (usage.team !== true) return false;
+    const settled = settle(usage, deps.now());
+    return !(isUsable(settled) && canRunModel(settled, model));
   }
   /**
    * No Team seat, measured or known by its login, can take a turn in
@@ -7511,10 +7526,12 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         !(await applyAccount(projectId, accountOrDefault(decision.account), from, {
           forThread: event.threadId,
           keepPin: otherModel(model),
+          stillValid: stands(decision.account, model, projectId),
         }))
       ) {
-        // Moved by a placement before a turn while the sessions were shared:
-        // that move, decided later, stands. Nothing is recorded; the turn is
+        // Moved by a placement before a turn while the sessions were shared
+        // (that move, decided later, stands), or its target marked or closed
+        // meanwhile (see stands). Nothing is recorded; the turn is
         // retried at once where the project is now (it is judged again if
         // it fails there).
         bb.log.info(
@@ -8117,6 +8134,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       !(await applyAccount(projectId, accountOrDefault(to), from, {
         forThread: threadId,
         keepPin: otherModel(model),
+        stillValid: stands(to, model, projectId),
       }))
     )
       return;
@@ -8465,9 +8483,13 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   function spendPreview() {
     const now = deps.now();
     const model = FALLBACK_MODEL;
-    const accountsNow = measuredAccounts(model)
-      .filter((a) => limitedUntil(a.name, model) === null)
-      .map((a) => settle(a, now));
+    const measured = measuredAccounts(model);
+    // The Team seats known by their login only too, as the placement takes
+    // them (GASTO-019).
+    const accountsNow = [
+      ...measured.filter((a) => a.unknown !== true).map((a) => settle(a, now)),
+      ...unreadTeamSeats({ accounts: measured, unreadTeams: unreadTeams(model), currentAccount: "", now }),
+    ].filter((a) => limitedUntil(a.name, model) === null);
     const base = { preferredModel: model, ...reserveOf(), now, freeSeats };
     const open = { ...base, spend: { until: Infinity, room: current.opusOverflowRoom, at: now } };
     return {

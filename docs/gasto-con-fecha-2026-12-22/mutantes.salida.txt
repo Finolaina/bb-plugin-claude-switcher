@@ -1,0 +1,38 @@
+VIVO    sin mutar
+muerto  corte de la fecha
+muerto  umbral 100
+muerto  solo Opus y Sonnet
+muerto  Sonnet también
+muerto  corte del hueco
+muerto  hueco configurado, no el de la espera
+muerto  la Ultra se abre
+muerto  Fable agotado compite
+muerto  peso de la Team
+muerto  todo lo que queda con Fable agotado
+muerto  lectura obsoleta
+muerto  por hora
+muerto  ritmo primero
+muerto  sesión al 75 %
+muerto  sin zona
+muerto  espera antes del turno, a la hora de envío
+muerto  espera tras un fallo, a la hora de envío
+muerto  marcas en el rescate
+muerto  cola sin marcadas
+muerto  cambio anticipado sin marcadas
+muerto  se mira otra vez antes de escribir
+muerto  fallo: se mira otra vez
+muerto  mira la marca nueva
+muerto  mira la fecha
+muerto  Ultra marcada sin alternativa
+muerto  Team sin leer en la vista previa
+muerto  día que no existe
+muerto  umbral del modo en el servidor
+muerto  cambio del ajuste en caliente
+muerto  health activo
+muerto  texto de la Team con el modo abierto
+muerto  spend no llega a decideSwitch
+muerto  spend no llega a decidePlacement
+muerto  spend no llega a reserveWait
+muerto  spend no llega a placedOn
+muerto  spend no llega a decideAhead
+36 de 36 muertos

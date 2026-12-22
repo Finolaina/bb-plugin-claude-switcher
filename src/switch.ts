@@ -486,11 +486,13 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
     // past, reported or measured, does not date the send before now.
     const sendBy =
       Math.max(at, input.now) + RESET_BUFFER_MS + RESET_JITTER_MS;
-    if (spendsReservedWeekly(settle(account, sendBy), judgedAt(options, sendBy))) {
+    // The date of `spendUntil` at the very send time (GASTO-016).
+    const sent = judgedAt(options, sendTime(at, input));
+    if (spendsReservedWeekly(settle(account, sendBy), sent)) {
       reserved = true;
       continue;
     }
-    const late = afterTeams(account, judgedAt(options, sendBy));
+    const late = afterTeams(account, sent);
     if (
       earliest === null ||
       at < earliest.at ||
@@ -512,14 +514,18 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
   ) {
     return { kind: "decline", reason: "beyond-maximum-wait" };
   }
-  const base = Math.max(earliest.at, input.now);
   const what = input.preferredModel === "" ? "" : `${input.preferredModel} on `;
   return {
     kind: "wait",
     account: earliest.account,
-    sendAt: base + RESET_BUFFER_MS + Math.floor(input.random * RESET_JITTER_MS),
+    sendAt: sendTime(earliest.at, input),
     reason: `Waiting for ${what}${earliest.account}`,
   };
+}
+
+/** When a retry waiting for an account free at `at` is sent. */
+function sendTime(at: number, input: { now: number; random: number }): number {
+  return Math.max(at, input.now) + RESET_BUFFER_MS + Math.floor(input.random * RESET_JITTER_MS);
 }
 
 /** The model a thread is told to switch to when no account can run the preferred one. */
@@ -1176,8 +1182,10 @@ export function reserveWait(
     // As in decideSwitch: judged as the account will be when the turn is
     // sent, a Max account whose reserved window resets keeps it again.
     const sendBy = Math.max(at, input.now) + RESET_BUFFER_MS + RESET_JITTER_MS;
-    if (spendsReservedWeekly(settle(account, sendBy), judgedAt(options, sendBy))) continue;
-    const late = afterTeams(account, judgedAt(options, sendBy));
+    // The date of `spendUntil` as it is sent, with no jitter (reserveHold).
+    const sent = judgedAt(options, Math.max(at, input.now) + RESET_BUFFER_MS);
+    if (spendsReservedWeekly(settle(account, sendBy), sent)) continue;
+    const late = afterTeams(account, sent);
     const loses = teamLosesWeekly(account, input.now);
     if (
       earliest === null ||

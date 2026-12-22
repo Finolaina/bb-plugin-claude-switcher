@@ -139,6 +139,10 @@ export interface SpendWindow {
 export function parseSpendUntil(text: string): number | null {
   const iso = text.trim();
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(iso)) return null;
+  // Date.parse reads 30 February as a day of March (GASTO-015).
+  const day = iso.slice(0, 10);
+  const midnight = Date.parse(`${day}T00:00:00Z`);
+  if (Number.isNaN(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) return null;
   const at = Date.parse(iso);
   return Number.isNaN(at) ? null : at;
 }

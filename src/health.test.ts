@@ -574,6 +574,10 @@ describe("health: gastaAntes is what rank() decides (R2-002, R2-003 c)", () => {
     expect(r.cuentas[1]).toMatchObject({ gastaAntes: true });
     expect(healthText(r)).toMatch(/^tOk .*va primero/m);
     expect(healthText(r)).not.toMatch(/^tNo .*va primero/m);
+    // With `spendUntil` open the order is another (0.2.57).
+    const open = healthReport({ measured: NOW, now: NOW, dayStartHour: 9, holdsBackground: false, atascos: [], esperandoTeam: [], gasto: { until: NOW + H, open: true }, accounts: [team("tOk", 10)] });
+    expect(healthText(open)).toMatch(/^tOk .*pierde 43 de semanal en su reinicio/m);
+    expect(healthText(open)).not.toContain("va primero");
   });
 
   it("a read not whole (unknown) or with no weekly reported (absent): false, nothing to spend known", () => {
