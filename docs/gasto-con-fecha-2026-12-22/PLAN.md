@@ -101,6 +101,11 @@ Team con plaza, o se queda si ninguna puede y hay hueco. No se corta ningún tur
 - `spend` cuenta como ocupada una plaza reservada por un turno que no arrancó hasta que algo la caduca: puede dejar fuera
   una Ultra llena por ella unos 90 s o hasta el siguiente refresco. Solo afecta a la vista previa: un despacho real caduca
   las reservas antes de elegir (GASTO-R4-005).
+- Una espera de Fable cuyo movimiento se descarta a mitad (otro movimiento, o un hermano que arranca) conserva su hora pero
+  sale sin el consejo «pasa a Opus» (revisión independiente, R5-001, medium). Arreglo propuesto: la razón con consejo y
+  `noteAdvice` en las dos salidas de `judge`.
+- Una plaza de la cola se suelta en el acto en `teamOut`, no en las otras esperas (`heldOff`, `turn.held` sin `seatOn`):
+  ahí caduca sola a los 90 s, como antes (revisión independiente, R5-002, low).
 
 ## Pruebas
 
