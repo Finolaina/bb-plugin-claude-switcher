@@ -244,7 +244,7 @@ export function isCalorTick(text: string): boolean {
 
 /**
  * The usage API's name for the model a bb model id runs
- * ("claude-opus-5-5" → "Opus"), or null when the id is not a Claude model id
+ * ("claude-opus-5-6" → "Opus"), or null when the id is not a Claude model id
  * (none resolved yet): the preferred model decides then. An alias is that
  * model: `bb thread tell --model opus` keeps `opus` on its row, and read as
  * no model it ran past the reserve on the project's account (2026-11-03,

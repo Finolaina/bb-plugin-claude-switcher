@@ -40,7 +40,7 @@ const RESERVADO = "Fable";
 /** Con `spendUntil` abierto, el hueco con que una Ultra corre también Opus (`opusOverflowRoom`, su valor por defecto). */
 const HUECO_GASTO = 15;
 
-/** «claude-opus-5-5», «opus», «opus[1m]» → «Opus»; sin nombre conocido, el modelo que guarda el reparto. */
+/** «claude-opus-5-6», «opus», «opus[1m]» → «Opus»; sin nombre conocido, el modelo que guarda el reparto. */
 export function familia(model) {
   const m =
     /^claude-([a-z]+)-/.exec(model ?? "") ??
