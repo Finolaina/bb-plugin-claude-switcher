@@ -110,6 +110,48 @@ export interface ChoiceOptions {
    * teamLosesWeekly). Unset = the order before 0.2.55.
    */
   now?: number;
+  /** Opus and Sonnet spend the Max and Ultra accounts too until a date (see opensToSpend). Unset = off. */
+  spend?: SpendWindow;
+}
+
+/** The setting `spendUntil`, as a choice reads it (0.2.57). */
+export interface SpendWindow {
+  /** The date it ends, epoch milliseconds: at that instant it is off. */
+  until: number;
+  /**
+   * The opusRoom an account needs: `opusOverflowRoom` as SET, never the −∞
+   * of a turn held too long (that way out keeps asking for noTeamTakes;
+   * Astra GASTO-001).
+   */
+  room: number;
+  /**
+   * The moment judged, epoch milliseconds: now, or when a retry is sent, so
+   * that a wait past `until` finds the account reserved again (GASTO-003).
+   */
+  at: number;
+}
+
+/**
+ * The setting `spendUntil` as epoch milliseconds; null for an empty text or
+ * one that is not an ISO 8601 date and time with its zone: a date without
+ * one would end at another hour on another machine.
+ */
+export function parseSpendUntil(text: string): number | null {
+  const iso = text.trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(iso)) return null;
+  // Date.parse reads 30 February as a day of March (GASTO-015).
+  const day = iso.slice(0, 10);
+  const midnight = Date.parse(`${day}T00:00:00Z`);
+  if (Number.isNaN(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) return null;
+  const at = Date.parse(iso);
+  return Number.isNaN(at) ? null : at;
+}
+
+/** `options` as they stand at `at`, a send time (see SpendWindow.at). */
+export function judgedAt(options: ChoiceOptions, at: number): ChoiceOptions {
+  return options.spend === undefined
+    ? options
+    : { ...options, spend: { ...options.spend, at } };
 }
 
 /**
@@ -257,6 +299,7 @@ export function spendsReservedWeekly(
   // (Codex r1 high 3): with no Team seat the turn waits.
   if (reserveSpentTillWeekly(account, options.reserveModel!)) return false;
   if (overflowsByRoom(account, options)) return false;
+  if (opensToSpend(account, options)) return false;
   if (holdsForReserve(options)) return true;
   if (account.weekly.absent === true) return false;
   return (
@@ -318,6 +361,12 @@ export function afterTeams(
   return (
     holdsForReserve(options) &&
     account.team !== true &&
+    // With `spendUntil` ahead it takes its place among them.
+    !(
+      spendingNow(options) &&
+      (opensToSpend(account, options) ||
+        reserveSpentTillWeekly(account, options.reserveModel!))
+    ) &&
     (reserveSpentTillWeekly(account, options.reserveModel!) ||
       overflowsByRoom(account, options))
   );
@@ -344,6 +393,67 @@ export function overflowsByRoom(
     room >= threshold &&
     options.noTeamTakes?.(options.preferredModel) === true
   );
+}
+
+/**
+ * Whether `spendUntil` is open for a turn (Aitor 2026-12-22, «tenemos que
+ * gastar en tres días mucho … sobre todo en las cuentas Ultra»): its date is
+ * ahead, `opusOverflowRoom` is not 100, and the turn is an Opus or a Sonnet
+ * one held off the reserve. Those two by name: with another model preferred,
+ * Fable is held off too and keeps its order (GASTO-006).
+ */
+export function spendingNow(options: ChoiceOptions): boolean {
+  const spend = options.spend;
+  return (
+    spend !== undefined &&
+    spend.at < spend.until &&
+    spend.room < 100 &&
+    /^(opus|sonnet)$/i.test(options.preferredModel) &&
+    holdsForReserve(options)
+  );
+}
+
+/**
+ * A Max or Ultra account that takes an Opus or Sonnet turn while
+ * `spendUntil` is ahead, with a Team seat free or not: its opusRoom is at
+ * least the one set, so the reserved model keeps what it needs.
+ */
+export function opensToSpend(
+  account: AccountUsage,
+  options: ChoiceOptions,
+): boolean {
+  if (!spendingNow(options) || options.reserveShare === undefined) return false;
+  const room = opusRoom(account, options.reserveModel!, options.reserveShare);
+  return room !== null && room >= options.spend!.room;
+}
+
+/**
+ * What a point of a Team seat's weekly is worth in points of an Ultra's: a
+ * window of Fable is 300 $ of list on a Team seat and 520 $ on an Ultra, and
+ * each spends 51-52 points of its weekly (measured 2026-12-10, cuenta
+ * nuestra; evidence outside the repo).
+ */
+export const TEAM_POINT_IN_ULTRA = 0.58;
+
+/**
+ * Points of an Ultra's weekly the account loses per hour left to its weekly
+ * reset if nothing spends them: the soonest reset with the most left goes
+ * first. 0 with no reset known, one past, or a read not fresh (GASTO-007).
+ */
+export function spendRate(account: AccountUsage, options: ChoiceOptions): number {
+  const reset = account.weekly.resetsAt;
+  const at = options.spend?.at;
+  if (at === undefined || reset === null || reset <= at || account.stale === true)
+    return 0;
+  const left = 100 - account.weekly.usedPercent;
+  const reserve = options.reserveModel ?? "";
+  const points =
+    account.team === true
+      ? left * TEAM_POINT_IN_ULTRA
+      : reserveSpentTillWeekly(account, reserve)
+        ? left
+        : (opusRoom(account, reserve, options.reserveShare ?? 0) ?? 0);
+  return points / ((reset - at) / 3_600_000);
 }
 
 /**
@@ -487,6 +597,22 @@ function rank(
   options: ChoiceOptions,
 ): [number, number, number, number, number, number, number, number, number, number] {
   const saved = options.savedForUser?.(account.name) === true ? 1 : 0;
+  // With `spendUntil` ahead, Opus and Sonnet go where the most is lost
+  // soonest, Max, Ultra or Team; a session nearly spent last, for the next
+  // turn would move the project on (as teamSpendsFirst).
+  if (spendingNow(options))
+    return [
+      afterTeams(account, options) ? 1 : 0,
+      saved,
+      sessionQuarter(account) >= 3 ? 1 : 0,
+      0,
+      0,
+      -spendRate(account, options),
+      0,
+      sessionQuarter(account),
+      deadline(account, options.preferredModel),
+      account.session.usedPercent,
+    ];
   const keepsReserve =
     reserving(options) && canRunModel(account, options.reserveModel!) ? 1 : 0;
   // Among the accounts that keep the reserved model, a turn with another
@@ -575,7 +701,18 @@ export function chooseAccount(
   accounts: AccountUsage[],
   options: ChoiceOptions,
 ): Choice | null {
-  const usable = sortedByRank(
+  const first = accountsInOrder(accounts, options)[0];
+  return first === undefined
+    ? null
+    : { account: first.name, model: options.preferredModel };
+}
+
+/** Every account that may take the turn, best first: chooseAccount takes the first. */
+export function accountsInOrder(
+  accounts: AccountUsage[],
+  options: ChoiceOptions,
+): AccountUsage[] {
+  return sortedByRank(
     accounts
       .filter(isUsable)
       .filter((a) => canRunModel(a, options.preferredModel))
@@ -585,7 +722,4 @@ export function chooseAccount(
       ),
     options,
   );
-  return usable.length > 0
-    ? { account: usable[0]!.name, model: options.preferredModel }
-    : null;
 }

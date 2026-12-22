@@ -6,6 +6,35 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.57] - 2026-12-22
+
+### Añadido
+
+- **`spendUntil`: hasta una fecha, Opus y Sonnet gastan también las Ultra.**
+  Apagado por defecto. Aitor, 2026-12-22: «tenemos que gastar en tres días
+  mucho», «quiero que haya más hilos […] sobre todo en las cuentas Ultra».
+  Con una fecha ISO 8601 con zona por delante, un turno de Opus o Sonnet entra
+  en una Max/Ultra con hueco >= `opusOverflowRoom` aunque haya una Team libre,
+  y va primero a la cuenta (Ultra o Team) que más semanal perdería por hora
+  hasta su reinicio. Pasada la fecha vuelve solo a la regla de siempre. Fable
+  y Haiku no cambian. Plan, techos y mutantes en
+  `docs/gasto-con-fecha-2026-12-22/`.
+- `bb claude-switcher spend [--json]`: solo lectura, el orden de las cuentas
+  para un turno de Opus con el modo apagado y encendido.
+- `health`: línea `gasto …` y campo `gasto` en `--json`.
+
+### Arreglado (con el modo apagado también)
+
+- El cambio anticipado ya no lleva un proyecto a una cuenta con marca de
+  límite (TEAMRESET-001, apuntado en la 0.2.55). Medido del 19 al 22-dic
+  (cuenta nuestra): 95 cambios a una misma Ultra marcada y 93 salidas de
+  ella por la marca, casi todos en dos ratos de pocos minutos.
+- Un turno de Opus o Sonnet no arranca en una cuenta con marca vigente
+  aunque no haya otra: espera, en vez de volver a fallar.
+- Un turno que espera plaza no se pone en la cola de una cuenta marcada.
+- Un movimiento se vuelve a comprobar tras compartir las sesiones (hasta
+  2 s): si el destino recibió una marca o perdió la plaza, no se escribe.
+
 ## [0.2.56] - 2026-12-10
 
 ### Cambiado
