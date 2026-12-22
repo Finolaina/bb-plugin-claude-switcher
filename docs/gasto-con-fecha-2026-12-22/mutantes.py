@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Mutantes de `spendUntil` (0.2.57). Cada uno rompe una línea en una copia del árbol y sus pruebas deben fallar.
+
+Uso: python3 -I docs/gasto-con-fecha-2026-12-22/mutantes.py <carpeta-de-trabajo>
+No toca el repo: copia los ficheros versionados a <carpeta-de-trabajo>/mN y enlaza node_modules. Sale 1 si alguno vive,
+2 si un ancla no aparece exactamente una vez o si la copia sin mutar no está en verde.
+"""
+import os
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+P, S, V, H = "src/policy.ts", "src/switch.ts", "server.ts", "src/health.ts"
+MUTANTES = [
+    ("corte de la fecha", P, "spend.at < spend.until &&", "spend.at <= spend.until &&"),
+    ("umbral 100", P, "spend.room < 100 &&", "true &&"),
+    ("solo Opus y Sonnet", P, "/^(opus|sonnet)$/i.test(options.preferredModel) &&", "true &&"),
+    ("Sonnet también", P, "/^(opus|sonnet)$/i", "/^(opus)$/i"),
+    ("corte del hueco", P, "room >= options.spend!.room", "room > options.spend!.room"),
+    ("hueco configurado, no el de la espera", P, "room >= options.spend!.room", "room >= options.opusOverflowRoom!"),
+    ("la Ultra se abre", P, "  if (opensToSpend(account, options)) return false;\n", ""),
+    ("Fable agotado compite", P, "(opensToSpend(account, options) ||\n        reserveSpentTillWeekly(account, options.reserveModel!))", "opensToSpend(account, options)"),
+    ("peso de la Team", P, "left * TEAM_POINT_IN_ULTRA", "left"),
+    ("todo lo que queda con Fable agotado", P, "? left\n        : (opusRoom", "? 0\n        : (opusRoom"),
+    ("lectura obsoleta", P, "reset <= at || account.stale === true", "reset <= at"),
+    ("por hora", P, "return points / ((reset - at) / 3_600_000);", "return points;"),
+    ("ritmo primero", P, "-spendRate(account, options),", "spendRate(account, options),"),
+    ("sesión al 75 %", P, "sessionQuarter(account) >= 3 ? 1 : 0,\n      0,", "sessionQuarter(account) > 3 ? 1 : 0,\n      0,"),
+    ("sin zona", P, "(Z|[+-]\\d{2}:\\d{2})$/", "(Z|[+-]\\d{2}:\\d{2})?$/"),
+    ("espera antes del turno, a la hora de envío", S, "judgedAt(options, sendBy))) continue;", "options)) continue;"),
+    ("espera tras un fallo, a la hora de envío", S, "judgedAt(options, sendBy))) {", "options)) {"),
+    ("marcas en el rescate", S, "stuck && !spendingNow(options) ? null", "stuck ? null"),
+    ("cola sin marcadas", V, "measuredAccounts(model).filter((a) => free(a.name));", "measuredAccounts(model);"),
+    ("cambio anticipado sin marcadas", V, "if (limitedUntil(usage.name, model, projectId) !== null) return false;", "if (sessionLostOn(usage.name, projectId) !== null) return false;"),
+    ("se mira otra vez antes de escribir", V, "            chooseAccount([settle(target, at)], {\n              preferredModel: model,\n              ...reserveOf(projectId),\n            }) !== null", "            at > 0"),
+    ("umbral del modo en el servidor", V, "spend: { until: spendDate, room: current.opusOverflowRoom, at: deps.now() }", "spend: { until: spendDate, room: -Infinity, at: deps.now() }"),
+    ("cambio del ajuste en caliente", V, "    if (next.spendUntil !== current.spendUntil) spendDate = readSpendDate(next.spendUntil);\n", ""),
+    ("health activo", V, "spendDate !== null && now < spendDate && current.opusOverflowRoom < 100;", "spendDate !== null && current.opusOverflowRoom < 100;"),
+    ("texto de la Team con el modo abierto", H, 'report.gasto?.activo === true ? "" : ": va primero"', '": va primero"'),
+]
+# `spend` reenviado: decideSwitch, decidePlacement, reserveWait, placedOn y decideAhead, en ese orden en el fichero.
+REENVIOS = ["decideSwitch", "decidePlacement", "reserveWait", "placedOn", "decideAhead"]
+
+
+def copia(base, n):
+    d = os.path.join(base, f"m{n}")
+    if os.path.exists(d):
+        sys.exit(f"{d} ya existe: usa una carpeta vacía")
+    for f in subprocess.check_output(["git", "-C", REPO, "ls-files"], text=True).splitlines():
+        if f.startswith(("dist/", "docs/")):
+            continue
+        os.makedirs(os.path.dirname(os.path.join(d, f)), exist_ok=True)
+        shutil.copy2(os.path.join(REPO, f), os.path.join(d, f))
+    os.symlink(os.path.join(REPO, "node_modules"), os.path.join(d, "node_modules"))
+    return d
+
+
+def pruebas(d):
+    r = subprocess.run(
+        ["node_modules/.bin/vitest", "run", "src/gasto-con-fecha.test.ts", "src/gasto-con-fecha-switch.test.ts", "src/health.test.ts"],
+        cwd=d, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        return "muerto", r.stdout
+    r = subprocess.run(["node_modules/.bin/vitest", "run", "server.test.ts", "-t", "spendUntil"], cwd=d, capture_output=True, text=True, timeout=180)
+    return ("muerto" if r.returncode != 0 else "VIVO"), r.stdout
+
+
+def main():
+    base = os.path.abspath(sys.argv[1])
+    casos = [("sin mutar", None, None)]
+    for nombre, fichero, a, b in MUTANTES:
+        with open(os.path.join(REPO, fichero), encoding="utf-8") as fh:
+            s = fh.read()
+        if s.count(a) != 1:
+            print(f"ANCLA «{nombre}»: {s.count(a)} veces en {fichero}")
+            return 2
+        casos.append((nombre, fichero, s.replace(a, b)))
+    with open(os.path.join(REPO, S), encoding="utf-8") as fh:
+        s = fh.read()
+    trozos = s.split("spend: input.spend,")
+    if len(trozos) != len(REENVIOS) + 1:
+        print(f"REENVÍOS: {len(trozos) - 1}")
+        return 2
+    for i, nombre in enumerate(REENVIOS):
+        t = [x + ("" if k == len(trozos) - 1 else "" if k == i else "spend: input.spend,") for k, x in enumerate(trozos)]
+        casos.append((f"spend no llega a {nombre}", S, "".join(t)))
+
+    def uno(x):
+        n, (nombre, fichero, texto) = x
+        d = copia(base, n)
+        if fichero is not None:
+            with open(os.path.join(d, fichero), "w", encoding="utf-8") as fh:
+                fh.write(texto)
+        return nombre, pruebas(d)[0]
+
+    with ThreadPoolExecutor(6) as p:
+        res = list(p.map(uno, enumerate(casos)))
+    for nombre, r in res:
+        print(f"{r:7} {nombre}")
+    if res[0][1] != "VIVO":
+        print("la copia sin mutar no está en verde: nada de lo de arriba vale")
+        return 2
+    vivos = [n for n, r in res[1:] if r == "VIVO"]
+    print(f"{len(res) - 1 - len(vivos)} de {len(res) - 1} muertos")
+    return 1 if vivos else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

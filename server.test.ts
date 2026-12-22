@@ -933,6 +933,7 @@ describe("claude accounts plugin", () => {
       "seatsFollowLoad",
       "seatsMax",
       "seatsTeam",
+      "spendUntil",
       "stuckMoveMinutes",
       "switchAheadOtherPercent",
       "switchAheadPercent",
@@ -22178,6 +22179,171 @@ describe("reparto por hueco 2026-11-07", () => {
       expect((await dispatch(h, "b", "proj-1", FABLE_ID)).action).toBe("wait");
       expect(await where(h)).toBe("main");
       expect(h.envSet).toEqual([]);
+    });
+  });
+
+  // Aitor 2026-12-22: «tenemos que gastar en tres días mucho … sobre todo en
+  // las cuentas Ultra». main is an Ultra at room 46 that resets in 72 h (0.64
+  // points an hour); work a Team seat with 40 left (0.32), spare another out
+  // of session.
+  describe("spendUntil: Opus spends the Ultras too until a date (0.2.57)", () => {
+    const MINUTE = 60_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const ON = { spendUntil: iso(NOW + 74 * HOUR) };
+    const start = async (
+      settings: Record<string, unknown> = ON,
+      more: Partial<NonNullable<Parameters<typeof host>[1]>> = {},
+      usage: { main?: () => Payload; spare?: () => Payload; work?: () => Payload } = {},
+      teams = ["spare", "work"],
+    ) => {
+      let clock = NOW;
+      const h = await host(
+        {
+          main: () => Response.json((usage.main ?? (() => payload(5, 10, 12)))()),
+          spare: () => Response.json((usage.spare ?? (() => payload(100, 2, 0)))()),
+          work: () => Response.json((usage.work ?? (() => payload(0, 60, 0)))()),
+        },
+        {
+          clock: () => clock,
+          settings: { preferredModel: "Fable", seatsTeam: 5, seatsMax: 4, opusOverflowRoom: 15, ...settings },
+          presetEnv: { "proj-1": on("spare"), "proj-2": on("spare"), "proj-3": on("work") },
+          ...more,
+        },
+      );
+      dispose = () => h.harness.dispose();
+      teamLogin(h, ...teams);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      return { h, at: (ms: number) => (clock = NOW + ms) };
+    };
+    const log = (h: Awaited<ReturnType<typeof host>>) => JSON.stringify(h.harness.logEntries);
+    /** A turn in Opus of proj-2 runs on main and gets a 429 there: main is marked for two hours, its read as good as before. */
+    const markMain = async (h: Awaited<ReturnType<typeof host>>) => {
+      expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(h, "proj-2")).toBe("main");
+      await active(h, "m", "proj-2");
+      await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+      expect(JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout).limites).toEqual([
+        expect.objectContaining({ cuenta: "main" }),
+      ]);
+    };
+
+    it("an Opus turn off a Team seat out of session goes to the Ultra that loses the most; off, to the Team seat", async () => {
+      const open = await start();
+      expect(await dispatch(open.h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(open.h)).toBe("main");
+      open.h.harness.dispose();
+      const { h } = await start({});
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(h)).toBe("work");
+    });
+
+    it("cut: open 1 ms before the date, closed at it, with nothing done by hand", async () => {
+      for (const [ms, account] of [[-1, "main"], [0, "work"]] as const) {
+        const { h, at } = await start({ spendUntil: iso(NOW + MINUTE) });
+        at(MINUTE + ms);
+        expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+        expect(await where(h)).toBe(account);
+        h.harness.dispose();
+      }
+    });
+
+    it("a text that is no date with its zone is off, and the log says so; set by hand later, it opens", async () => {
+      for (const spendUntil of ["mañana", "2026-12-25", "2030-12-25T12:00:00"]) {
+        const { h } = await start({ spendUntil });
+        expect(log(h)).toContain("is not a date with its time zone");
+        expect(JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout).gasto).toBeNull();
+        expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+        expect(await where(h)).toBe("work");
+        h.harness.dispose();
+      }
+      const { h } = await start({});
+      expect(log(h)).not.toContain("is not a date with its time zone");
+      await h.harness.behavior.setSettings(ON);
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(h)).toBe("main");
+    });
+
+    it("a turn held past maximumWaitHours does not take an Ultra without room when a Team seat has freed (GASTO-001)", async () => {
+      const { h, at } = await start({ ...ON, seatsTeam: 1, maximumWaitHours: 1 }, {}, { main: () => payload(5, 85, 90) });
+      expect((await dispatch(h, "o3", "proj-3", OPUS)).action).toBe("proceed");
+      await active(h, "o3", "proj-3");
+      expect((await dispatch(h, "b", "proj-1", OPUS)).action).toBe("wait");
+      at(61 * MINUTE);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      await h.harness.behavior.emitThreadEvent("thread.idle", { thread: thread({ id: "o3", projectId: "proj-3" }) });
+      expect(await dispatch(h, "b", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(h)).toBe("work");
+    });
+
+    it("ahead of the limit, never to an Ultra a 429 marks, whatever its read (GASTO-002)", async () => {
+      let spare = payload(100, 2, 0);
+      const { h, at } = await start({ ...ON, switchAheadOtherPercent: 95 }, {}, { spare: () => spare });
+      await markMain(h);
+      spare = payload(96, 2, 0);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      await active(h, "a");
+      at(5 * MINUTE);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      await h.harness.behavior.emitThreadEvent("thread.idle", { thread: thread({ id: "a", projectId: "proj-1" }), lastAssistantText: null });
+      expect(await where(h)).toBe("work");
+    });
+
+    it("with every Team seat full, a turn does not queue on an Ultra a 429 marks (GASTO-008)", async () => {
+      const { h } = await start({ ...ON, seatsTeam: 1 });
+      await markMain(h);
+      expect((await dispatch(h, "o3", "proj-3", OPUS)).action).toBe("proceed");
+      await active(h, "o3", "proj-3");
+      const asked = await dispatch(h, "b", "proj-1", OPUS);
+      expect(asked.action).toBe("wait");
+      expect(asked.reason).toContain("work");
+      expect(asked.reason).not.toContain("main");
+    });
+
+    it("the target is looked at again once the sessions are shared: `spendUntil` ended meanwhile, nothing is written (GASTO-010)", async () => {
+      const order: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const { h, at } = await start(
+        { spendUntil: iso(NOW + 6 * MINUTE), switchAheadOtherPercent: 95 },
+        { sessionsIo: oneSessionIo(order, () => held), environments: SITE, presetEnv: {} },
+        // Two Ultras: main near the end of its session, spare with room.
+        { main: () => payload(96, 10, 12), spare: () => payload(0, 10, 12) },
+        ["work"],
+      );
+      expect(await dispatch(h, "thread-1", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      await active(h, "thread-1");
+      at(5 * MINUTE);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      const ahead = h.harness.behavior.emitThreadEvent("thread.idle", { thread: thread({ id: "thread-1", projectId: "proj-1" }), lastAssistantText: null });
+      await vi.waitFor(() => expect(order).toEqual(["link"]));
+      at(6 * MINUTE);
+      release();
+      await ahead;
+      expect(await where(h)).toBe("main");
+      expect(await history(h)).toEqual([]);
+    });
+
+    it("health tells the date and whether it is open; `spend` tells both orders and changes nothing", async () => {
+      const { h, at } = await start();
+      const health = async () => JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout).gasto;
+      expect(await health()).toMatchObject({ activo: true });
+      expect((await h.harness.behavior.runCli(["health"])).stdout).toMatch(/^gasto abierto hasta .*: Opus y Sonnet también en las Ultra$/m);
+      const out = JSON.parse((await h.harness.behavior.runCli(["spend", "--json"])).stdout);
+      expect(out).toMatchObject({
+        gasto: { activo: true },
+        modelo: "Opus",
+        apagado: ["work"],
+        encendido: [{ cuenta: "main", puntosPorHora: 0.64 }, { cuenta: "work", puntosPorHora: 0.32 }],
+      });
+      at(74 * HOUR);
+      expect(await health()).toMatchObject({ activo: false });
+      expect((await h.harness.behavior.runCli(["health"])).stdout).toMatch(/^gasto cerrado \(fecha puesta: /m);
+      expect(h.envSet).toEqual([]);
+      expect(h.envDeleted).toEqual([]);
+      await h.harness.behavior.setSettings({ spendUntil: "" });
+      expect(await health()).toBeNull();
+      expect((await h.harness.behavior.runCli(["spend"])).stdout).toMatch(/^gasto: apagado, sin fecha\nOpus, con el gasto apagado: /);
     });
   });
 

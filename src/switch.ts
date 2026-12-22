@@ -18,6 +18,7 @@ import {
   reserving,
   RESET_TOGETHER_MS,
   judgedAt,
+  spendingNow,
   spendsReservedWeekly,
   teamLosesWeekly,
   teamSparesReserve,
@@ -407,8 +408,11 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
   // log reports the account it failed on, not the one it sits on now. The
   // same when the account it ran on is unknown: the current account first,
   // on its measurements (code-reviewer r15).
+  // With `spendUntil` ahead an Opus or Sonnet turn left in error heeds the
+  // marks too: an Ultra just marked would else go first by its read, and the
+  // placement would move the project again (GASTO-009).
   const marked = (name: string): number | null =>
-    stuck ? null : (input.limitedUntil?.(name) ?? null);
+    stuck && !spendingNow(options) ? null : (input.limitedUntil?.(name) ?? null);
   if (stuck || failedOn === null) {
     // Not one a mark keeps out (Astra r7): its read lags the 429.
     const own = accounts.filter((a) => a.name === input.currentAccount && marked(a.name) === null);

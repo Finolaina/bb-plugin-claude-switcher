@@ -128,8 +128,10 @@ import {
   opusRoom,
   reserveToSpare,
   reserving,
+  accountsInOrder,
   judgedAt,
   parseSpendUntil,
+  spendRate,
   spendsReservedWeekly,
   type AccountUsage,
 } from "./src/policy.js";
@@ -928,6 +930,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     bb.realtime.publish(ADVICE_CHANGED, { threadId });
   }
   let current = await settings.get();
+  /** `spendUntil` lets Opus and Sonnet on the Max and Ultra accounts at `now` (see spendingNow). */
+  const spendOpen = (now: number): boolean =>
+    spendDate !== null && now < spendDate && current.opusOverflowRoom < 100;
   /** The date of `spendUntil`; null: none, or not a date with its zone. */
   let spendDate = readSpendDate(current.spendUntil);
   function readSpendDate(text: string): number | null {
@@ -4621,6 +4626,21 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       !(await applyAccount(projectId, accountOrDefault(decision.account), from, {
         forThread: thread.id,
         keepPin: otherModel(model),
+        // The sessions are shared first, up to SESSIONS_LIMIT_MS: a 429 of
+        // another project may have marked the target, or `spendUntil` ended,
+        // meanwhile (GASTO-010).
+        stillValid: () => {
+          const at = deps.now();
+          const target = measuredAccounts(model).find((a) => a.name === decision.account);
+          return (
+            target !== undefined &&
+            limitedUntil(target.name, model, projectId) === null &&
+            chooseAccount([settle(target, at)], {
+              preferredModel: model,
+              ...reserveOf(projectId),
+            }) !== null
+          );
+        },
       }))
     )
       return;
@@ -5605,11 +5625,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   function otherThatRuns(name: string, model: string, projectId?: string): string | null {
     const now = deps.now();
     const options = { preferredModel: model, ...reserveOf(projectId), now };
-    // Nor one a session lost keeps from the project: its turn would wait in
-    // that queue for a move no placement makes (sin-login 2026-11-10).
-    const measured = measuredAccounts(model).filter(
-      (a) => projectId === undefined || sessionLostOn(a.name, projectId) === null,
-    );
+    // Nor one a mark keeps the turn from, a session lost (sin-login
+    // 2026-11-10) or a 429 (GASTO-008): the turn would wait in that queue
+    // for a move no placement makes.
+    const free = (account: string) => limitedUntil(account, model, projectId) === null;
+    const measured = measuredAccounts(model).filter((a) => free(a.name));
     return (
       chooseAccount(
         measured.filter((a) => a.name !== name).map((a) => settle(a, now)),
@@ -5620,7 +5640,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         ? chooseAccount(
             unreadTeamSeats({
               accounts: measured,
-              unreadTeams: unreadTeams(model),
+              unreadTeams: unreadTeams(model).filter(free),
               currentAccount: name,
               now,
             }),
@@ -8436,6 +8456,40 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   function textState(s: State): string {
     return listText(s, deps.now());
   }
+  /**
+   * `spend`: the order of the accounts for an Opus turn of a thread on none
+   * of them, with `spendUntil` closed and open, by the reads, marks and seats
+   * of now. Open whatever the setting says, so it can be looked at before it
+   * is set; with opusOverflowRoom at 100 it opens nothing. Changes nothing.
+   */
+  function spendPreview() {
+    const now = deps.now();
+    const model = FALLBACK_MODEL;
+    const accountsNow = measuredAccounts(model)
+      .filter((a) => limitedUntil(a.name, model) === null)
+      .map((a) => settle(a, now));
+    const base = { preferredModel: model, ...reserveOf(), now, freeSeats };
+    const open = { ...base, spend: { until: Infinity, room: current.opusOverflowRoom, at: now } };
+    return {
+      gasto: spendDate === null ? null : { hasta: isoInZone(spendDate), activo: spendOpen(now) },
+      modelo: model,
+      apagado: accountsInOrder(accountsNow, { ...base, spend: undefined }).map((a) => a.name),
+      encendido: accountsInOrder(accountsNow, open).map((a) => ({
+        cuenta: a.name,
+        puntosPorHora: Math.round(spendRate(a, open) * 100) / 100,
+      })),
+    };
+  }
+  function spendText(out: ReturnType<typeof spendPreview>): string {
+    return [
+      out.gasto === null
+        ? "gasto: apagado, sin fecha"
+        : `gasto: ${out.gasto.activo ? "abierto" : "cerrado"}, fecha ${out.gasto.hasta}`,
+      `${out.modelo}, con el gasto apagado: ${out.apagado.join(" > ") || "ninguna cuenta"}`,
+      `${out.modelo}, con el gasto abierto: ${out.encendido.map((a) => `${a.cuenta} (${a.puntosPorHora} puntos/h)`).join(" > ") || "ninguna cuenta"}`,
+      "",
+    ].join("\n");
+  }
   /** `health`: every account as SPEC 2026-10-30 §4 has it (version 1). */
   async function health(): Promise<HealthReport> {
     if (accounts.length === 0) await discover();
@@ -8452,6 +8506,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       esperandoTeam: await esperandoTeam(),
       sinSesion: sessionMarks(),
       limites: limitMarks(),
+      ...(spendDate === null ? {} : { gasto: { until: spendDate, open: spendOpen(now) } }),
       rechazos: [...refusedAt]
         .filter(([name]) => refusing(name))
         .map(([account, at]) => ({ account, http: refusedHttp.get(account) ?? null, until: at + REFUSAL_MS })),
@@ -8548,6 +8603,18 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
               stdout: options.json
                 ? `${JSON.stringify(report, null, 2)}\n`
                 : healthText(report),
+            };
+          },
+        }),
+        spend: cliCommand({
+          summary:
+            "Read only: whether spendUntil is open, and the accounts an Opus turn would choose now, best first, with it closed and open",
+          options: { json: JSON_OPTION },
+          async run({ options }) {
+            const out = spendPreview();
+            return {
+              exitCode: 0,
+              stdout: options.json ? `${JSON.stringify(out, null, 2)}\n` : spendText(out),
             };
           },
         }),

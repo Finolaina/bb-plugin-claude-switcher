@@ -697,7 +697,18 @@ export function chooseAccount(
   accounts: AccountUsage[],
   options: ChoiceOptions,
 ): Choice | null {
-  const usable = sortedByRank(
+  const first = accountsInOrder(accounts, options)[0];
+  return first === undefined
+    ? null
+    : { account: first.name, model: options.preferredModel };
+}
+
+/** Every account that may take the turn, best first: chooseAccount takes the first. */
+export function accountsInOrder(
+  accounts: AccountUsage[],
+  options: ChoiceOptions,
+): AccountUsage[] {
+  return sortedByRank(
     accounts
       .filter(isUsable)
       .filter((a) => canRunModel(a, options.preferredModel))
@@ -707,7 +718,4 @@ export function chooseAccount(
       ),
     options,
   );
-  return usable.length > 0
-    ? { account: usable[0]!.name, model: options.preferredModel }
-    : null;
 }

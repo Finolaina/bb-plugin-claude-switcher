@@ -45,8 +45,14 @@ alguien esperando. De los 100 últimos movimientos de proyecto, 39 fueron por un
 7. El cambio anticipado (`aheadTargets`) descarta también las cuentas con marca de límite vigente
    (`limitedUntil(nombre, modelo, proyecto)`), como la colocación (GASTO-002). La cuenta de origen se sigue evaluando.
    Cierra además TEAMRESET-001, apuntado en la 0.2.55, con el modo encendido o apagado.
+   Tras compartir las sesiones (hasta 2 s) y antes de escribir, `moveAhead` vuelve a mirar por `stillValid` que el
+   destino no tenga marca y siga siendo admisible con la hora y los ajustes de ese momento (GASTO-010).
+   La cola donde espera un turno (`otherThatRuns`, medidas y Team sin leer) descarta las cuentas con marca (GASTO-008).
+   El rescate de un hilo en error (`decideSwitch` con `stuck`) respeta las marcas cuando el modo está abierto para ese
+   turno; cerrado, juzga por las lecturas como hoy (GASTO-009).
 8. Nada más cambia para Fable ni Haiku, ni en las cuentas agotadas, vetadas o sin plaza, ni en las plazas.
-9. `health`: línea `gasto abierto hasta <fecha>` y campo JSON `gasto: {hasta, activo}`.
+9. `health`: línea `gasto abierto hasta <fecha>` y campo JSON `gasto: {hasta, activo}`. Con el modo abierto, el texto de una Team
+   que pierde semanal no dice «va primero»: decide el ritmo (GASTO-013). `gastaAntes` sigue siendo la regla ordinaria.
 10. Orden de solo lectura `bb claude-switcher spend`: estado del modo y orden de cuentas para un turno de Opus con el
     modo apagado y encendido. No cambia nada; es la prueba en seco.
 
@@ -67,6 +73,9 @@ Team con plaza, o se queda si ninguna puede y hay hueco. No se corta ningún tur
   también tiene hueco de sobra, y moverlo costaría otra escritura del proyecto. El ritmo decide cuando hay que mover.
 - Una lectura vale hasta dos `refreshMinutes` (`readStale`); después no abre ninguna Ultra por hueco y su ritmo es 0.
   `reserveSpentTillWeekly` sigue admitiendo una lectura obsoleta, como hoy.
+- Las marcas de límite van por nombre de cuenta: dos carpetas con la misma cuenta de Claude no comparten marca
+  (GASTO-011). Es anterior a este cambio y afecta por igual a todos los caminos. En producción las 12 cuentas son
+  distintas, así que hoy no ocurre. Se apunta, no se arregla aquí.
 - Un restablecimiento pulsado a mano en la web no levanta las marcas de límite: hay que dar `unblock <cuenta>`.
 
 ## Pruebas
@@ -77,5 +86,8 @@ Team con plaza, o se queda si ninguna puede y hay hueco. No se corta ningún tur
 - `switch`: un Opus en una Ultra con hueco se queda y sin el modo se va a la Team; una espera que cruza la caducidad no
   cuenta con la Ultra; `opusInstead` con Fable agotado sigue avisando.
 - servidor: fecha futura, instante exacto y pasada; texto inválido y sin zona; espera vencida con hueco negativo y una
-  Team que se libera; cambio anticipado con una Ultra marcada por un 429.
+  Team que se libera; cambio anticipado con una Ultra marcada por un 429, y con la marca o la caducidad llegando mientras
+  se comparten las sesiones; turno en espera con una Team llena y una Ultra marcada; rescate con una Ultra marcada.
+- Espera tras un fallo (GASTO-012): evento real de `makeTurnFailedEvent`, sin `stuck`, comprobando cuenta y hora de
+  envío a los dos lados del corte, con `noTeamTakes` falso para que solo el modo admita la Ultra.
 - Mutantes en `docs/gasto-con-fecha-2026-12-22/mutantes.py`.

@@ -75,6 +75,12 @@ export interface HealthReport {
    */
   limites: Limite[];
   /**
+   * The setting `spendUntil` (0.2.57, Aitor 2026-12-22): till `hasta`, Opus
+   * and Sonnet spend the Max and Ultra accounts too; `activo` false once it
+   * is past, or with opusOverflowRoom at 100. Null with no date set.
+   */
+  gasto: { hasta: string; activo: boolean } | null;
+  /**
    * The accounts set aside by a refusal, while it stands (0.2.54, Aitor
    * 2026-11-13): no turn is placed there until `hasta`, or until lifted
    * (`unblock`, a turn that ends well there, or a run of refusals on one
@@ -258,6 +264,8 @@ export function healthReport(input: {
   sinSesion?: ReadonlyArray<{ account: string; host: string; hostName: string; until: number }>;
   /** See HealthReport.limites; `scope` "" for every model, else the model's name in lower case; `until` in ms. */
   limites?: ReadonlyArray<{ account: string; scope: string; until: number }>;
+  /** See HealthReport.gasto; `until` in ms. */
+  gasto?: { until: number; open: boolean };
   /** See HealthReport.rechazos; `until` in ms. */
   rechazos?: ReadonlyArray<{ account: string; http: number | null; until: number }>;
   /** See HealthReport.red; times in ms. */
@@ -286,6 +294,10 @@ export function healthReport(input: {
       modelo: scopeName(m.scope),
       hasta: isoInZone(m.until),
     })),
+    gasto:
+      input.gasto === undefined
+        ? null
+        : { hasta: isoInZone(input.gasto.until), activo: input.gasto.open },
     rechazos: (input.rechazos ?? []).map((r) => ({
       cuenta: r.account,
       http: r.http,
@@ -401,7 +413,10 @@ export function healthText(report: HealthReport): string {
         ? []
         : [`hueco Opus ${c.huecoOpus} (Fable perdida ${c.fablePerdida})`]),
       ...(c.gastaAntes === true && c.usable
-        ? [`pierde ${c.semanalPorGastar} de semanal en su reinicio: va primero`]
+        ? [
+            // With `spendUntil` open the rate decides, not that step (GASTO-013).
+            `pierde ${c.semanalPorGastar} de semanal en su reinicio${report.gasto?.activo === true ? "" : ": va primero"}`,
+          ]
         : []),
       ...report.limites
         .filter((l) => l.cuenta === c.nombre)
@@ -412,6 +427,13 @@ export function healthText(report: HealthReport): string {
   });
   return [
     `medido ${report.medido} · el día empieza a las ${report.inicioDia}:00 · freno de fondo ${report.freno ? "encendido" : "apagado"}`,
+    ...(report.gasto === null
+      ? []
+      : [
+          report.gasto.activo
+            ? `gasto abierto hasta ${report.gasto.hasta}: Opus y Sonnet también en las Ultra`
+            : `gasto cerrado (fecha puesta: ${report.gasto.hasta})`,
+        ]),
     ...lines,
     ...(report.atascos === null
       ? ["atascos: la cola no se pudo leer"]
