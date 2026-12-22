@@ -51,9 +51,10 @@ alguien esperando. De los 100 últimos movimientos de proyecto, 39 fueron por un
    fallo, el rescate del refresco y la espera adelantada miran que no haya marca ni rechazo nuevos en el destino ni haya
    acabado el modo para un turno al que afecte (`stands`, GASTO-018, GASTO-R1-002 y R1-004). Una espera no se descarta:
    perdería su hora de envío.
-   Un turno de Opus o Sonnet no arranca en una cuenta con marca vigente, tampoco en una Ultra ni sin otra alternativa:
-   espera (`teamOut`, GASTO-014).
-   La cola donde espera un turno (`otherThatRuns`, medidas y Team sin leer) descarta las cuentas con marca (GASTO-008).
+   Un turno de Opus o Sonnet no arranca en una cuenta con marca vigente o agotada, tampoco en una Ultra ni sin otra
+   alternativa: espera (`teamOut`, GASTO-014).
+   La cola donde espera un turno de Opus o Sonnet (`otherThatRuns`, medidas y Team sin leer) descarta las cuentas con
+   marca (GASTO-008); la de Fable y Haiku queda como estaba.
    El rescate de un hilo en error (`decideSwitch` con `stuck`) respeta las marcas cuando el modo está abierto para ese
    turno; cerrado, juzga por las lecturas como hoy (GASTO-009).
 8. Nada más cambia para Fable ni Haiku, ni en las cuentas agotadas, vetadas o sin plaza, ni en las plazas.
@@ -88,6 +89,13 @@ Team con plaza, o se queda si ninguna puede y hay hueco. No se corta ningún tur
 - El hueco de una Ultra al acabar una espera se mira en la hora de envío más tardía posible (30 s de retardo), y la fecha
   en la exacta (GASTO-R1-005). Con un reinicio dentro de esos 30 s la espera puede elegir una Ultra que aún no tiene
   hueco: al salir, el turno se coloca otra vez con los datos de ese momento.
+- El ritmo no mira el umbral del cambio anticipado (95 en producción): una Ultra o Team con la semanal al 95-99 % y el
+  reinicio en pocas horas puede ir primero, y al acabar el turno el proyecto se mueve otra vez (TEAMRESET-002 también en
+  las Ultra). No es un bucle; con 5 puntos o menos hace falta un reinicio a menos de unas 8 h para que vaya primero.
+- El hueco protege la semanal de Fable, no la sesión de 5 h de una Ultra que la tenga. En producción ninguna la tiene
+  (`health`, 2026-12-22: «sin tope de 5 h» en las siete).
+- `reservedFor` juzga la fecha a la hora de envío sin prueba que lo distinga: solo se nota si se adelanta la fecha con
+  una espera ya puesta.
 - La garantía de no arrancar en una cuenta marcada vale para Opus y Sonnet con otro modelo de reserva (producción: Fable).
 
 ## Pruebas

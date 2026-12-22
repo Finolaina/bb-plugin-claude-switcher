@@ -22257,6 +22257,7 @@ describe("reparto por hueco 2026-11-07", () => {
       for (const spendUntil of ["mañana", "2026-12-25", "2030-12-25T12:00:00"]) {
         const { h } = await start({ spendUntil });
         expect(log(h)).toContain("is not a date with its time zone");
+        expect((await h.harness.behavior.runCli(["spend"])).stdout).toContain(`gasto: apagado, fecha no válida: ${spendUntil}\n`);
         expect(JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout).gasto).toBeNull();
         expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
         expect(await where(h)).toBe("work");
@@ -22350,6 +22351,94 @@ describe("reparto por hueco 2026-11-07", () => {
         h.harness.dispose();
       }
     });
+
+    it("an Opus turn does not start on an Ultra out of its session with no other able: it waits (review R2-2)", async () => {
+      const { h } = await start(ON, { presetEnv: {} }, { main: () => payload(100, 10, 12), work: () => payload(100, 60, 0) });
+      const asked = await dispatch(h, "a", "proj-1", OPUS);
+      expect(asked.action).toBe("wait");
+      expect(h.envSet).toEqual([]);
+    });
+
+    it("a Fable turn on an Ultra out of Fable waits for the marked one that reads able, as before the date existed (review R2-1)", async () => {
+      const { h } = await start(
+        {},
+        { presetEnv: { "proj-2": on("spare") } },
+        { main: () => payload(5, 50, 100), spare: () => payload(5, 10, 12), work: () => payload(5, 100, 100) },
+        ["work"],
+      );
+      expect(await dispatch(h, "m", "proj-2", FABLE_ID)).toEqual({ action: "proceed" });
+      await active(h, "m", "proj-2");
+      await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+      expect(await dispatch(h, "a", "proj-1", FABLE_ID)).toMatchObject({ action: "wait", reason: expect.stringContaining("spare") });
+    });
+
+    it("a turn does not queue on a Team seat known by its login only that a 429 marks (GASTO-008)", async () => {
+      const { h } = await start(
+        ON,
+        { presetEnv: { "proj-1": on("spare"), "proj-2": on("work") } },
+        { main: () => payload(5, 100, 100), work: () => null },
+      );
+      expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
+      await active(h, "m", "proj-2");
+      await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+      const asked = await dispatch(h, "a", "proj-1", OPUS);
+      expect(asked.action).toBe("wait");
+      expect(asked.reason).toContain("the project is on spare");
+    });
+
+    // The refresh's own moves: the rescue of a project on an account out, and
+    // the wait of a retry moved up. main and spare are Ultras; main is out.
+    for (const [what, listed, queued] of [
+      ["the rescue", undefined, []],
+      [
+        "a wait moved up",
+        [] as string[],
+        [
+          {
+            id: "r1",
+            threadId: "thread-1",
+            payload: { kind: "retry", attempt: 2, reason: "Waiting for Opus on main", retryOfTurnRequestId: "creq_r1" },
+            sendAt: NOW + 2 * HOUR,
+            waitingOn: { kind: "time" },
+            createdAt: NOW - 60_000,
+            model: OPUS,
+          } as QueuedRow,
+        ],
+      ],
+    ] as const)
+      for (const ends of [false, true])
+        it(`${what}: the target is looked at again once the sessions are shared, \`spendUntil\` ${ends ? "ended" : "open"} (GASTO-018)`, async () => {
+          const order: string[] = [];
+          let release!: () => void;
+          const held = new Promise<void>((resolve) => (release = resolve));
+          const { h, at } = await start(
+            { spendUntil: iso(NOW + 6 * MINUTE) },
+            {
+              sessionsIo: oneSessionIo(order, () => held),
+              environments: SITE,
+              presetEnv: {},
+              kvPreset: { "project-models": { "proj-1": "Opus" } },
+              ...(listed === undefined ? {} : { listed: [...listed] }),
+              queued: [...queued],
+              threads: { "thread-1": { status: queued.length > 0 ? "error" : "idle" } },
+              threadEvents: {
+                "thread-1": [
+                  { id: "evt_creq_r1", scope: { kind: "thread" }, threadId: "thread-1", seq: 1, createdAt: NOW - HOUR, type: "client/turn/requested", data: { requestId: "creq_r1", execution: { model: OPUS } } },
+                ],
+              },
+            },
+            { main: () => payload(100, 10, 12), spare: () => payload(5, 10, 12), work: () => payload(100, 60, 0) },
+            ["work"],
+          );
+          const run = h.harness.behavior.runService("usage-refresh");
+          await vi.waitFor(() => expect(order).toEqual(["link"]));
+          if (ends) at(6 * MINUTE);
+          release();
+          await vi.waitFor(() => expect(ends ? log(h).includes("not moved to spare") : h.envSet.length > 0).toBe(true));
+          run.controller.abort();
+          await run.done;
+          expect(h.envSet.filter((e) => e.projectId === "proj-1").map((e) => e.note)).toEqual(ends ? [] : [ownNote("spare")]);
+        });
 
     it("a Fable wait set while `spendUntil` ends keeps its account and its send time (GASTO-R1-002)", async () => {
       let session = 20;
@@ -22494,6 +22583,11 @@ describe("reparto por hueco 2026-11-07", () => {
         apagado: ["work"],
         encendido: [{ cuenta: "main", puntosPorHora: 0.64 }, { cuenta: "work", puntosPorHora: 0.32 }],
       });
+      // opusOverflowRoom at 100 opens nothing, and health says so.
+      await h.harness.behavior.setSettings({ opusOverflowRoom: 100 });
+      expect(await health()).toMatchObject({ activo: false });
+      await h.harness.behavior.setSettings({ opusOverflowRoom: 15 });
+      expect(await health()).toMatchObject({ activo: true });
       at(74 * HOUR);
       expect(await health()).toMatchObject({ activo: false });
       expect((await h.harness.behavior.runCli(["health"])).stdout).toMatch(/^gasto cerrado \(fecha puesta: /m);

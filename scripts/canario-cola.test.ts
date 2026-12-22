@@ -391,6 +391,13 @@ describe("puedeCorrer", () => {
     expect(puedeCorrer(ultra, "Haiku")).toBe(true);
     expect(puedeCorrer(ultra, "Opus")).toBe(false);
     expect(puedeCorrer({ ...ultra, modelos: { Fable: { pct: 100, pctExacto: 100 } } }, "Opus")).toBe(true);
+    // Con `spendUntil` abierto (2026-12-22): desde 15 puntos de hueco y sin marca.
+    const abierto = { gasto: { activo: true } };
+    expect(puedeCorrer({ ...ultra, huecoOpus: 15 }, "Opus", abierto)).toBe(true);
+    expect(puedeCorrer({ ...ultra, huecoOpus: 14.9 }, "Opus", abierto)).toBe(false);
+    expect(puedeCorrer({ ...ultra, huecoOpus: 15 }, "Opus", { gasto: { activo: false } })).toBe(false);
+    expect(puedeCorrer({ ...ultra, huecoOpus: 15 }, "Opus", { ...abierto, limites: [{ cuenta: ultra.nombre, modelo: "todos" }] })).toBe(false);
+    expect(puedeCorrer({ ...ultra, huecoOpus: 15 }, "Opus", { ...abierto, limites: [{ cuenta: ultra.nombre, modelo: "Fable" }] })).toBe(true);
     expect(puedeCorrer(cuenta("t", { modelos: { Fable: { pct: 100, pctExacto: 100 } } }), "Fable")).toBe(false);
   });
 });

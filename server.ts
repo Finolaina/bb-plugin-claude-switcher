@@ -5641,9 +5641,12 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const now = deps.now();
     const options = { preferredModel: model, ...reserveOf(projectId), now };
     // Nor one a mark keeps the turn from, a session lost (sin-login
-    // 2026-11-10) or a 429 (GASTO-008): the turn would wait in that queue
-    // for a move no placement makes.
-    const free = (account: string) => limitedUntil(account, model, projectId) === null;
+    // 2026-11-10) or, for a held model, a 429 (GASTO-008): the turn would
+    // wait in that queue for a move no placement makes. A turn in another
+    // model does wait there: with none, it would start where it is to fail
+    // (review R2-1), for teamOut holds only the held ones.
+    const free = (account: string) =>
+      (heldModel(model) ? limitedUntil(account, model, projectId) : sessionLostOn(account, projectId)) === null;
     const measured = measuredAccounts(model).filter((a) => free(a.name));
     return (
       chooseAccount(
@@ -5718,10 +5721,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * as measured now or, unmeasured, as its login says.
    */
   /**
-   * `name` cannot take a turn in `model`, a model held off the reserve: a
-   * Team seat measured unable to run it, or any account with a mark standing
-   * for it. An Ultra too: blockedOff lets a turn start with no other account
-   * able, and the marked Ultra would only fail it again (GASTO-014).
+   * `name` cannot take a turn in `model`, a model held off the reserve: an
+   * account measured unable to run it, or with a mark standing for it. An
+   * Ultra too: blockedOff lets a turn start with no other account able, and
+   * it would only fail there (GASTO-014, review R2-2).
    */
   function teamOut(name: string, model: string, projectId?: string): boolean {
     if (!heldModel(model)) return false;
@@ -5729,7 +5732,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // A mark standing for the model: out whatever its read says, or with none
     // (GASTO-R1-001), as in the placement (Astra r8 medium 1).
     if (limitedUntil(name, model, projectId) !== null) return true;
-    if (usage === undefined || usage.unknown === true || usage.team !== true) return false;
+    if (usage === undefined || usage.unknown === true) return false;
     const settled = settle(usage, deps.now());
     return !(isUsable(settled) && canRunModel(settled, model));
   }
@@ -8504,6 +8507,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const open = { ...base, spend: { until: Infinity, room: current.opusOverflowRoom, at: now } };
     return {
       gasto: spendDate === null ? null : { hasta: isoInZone(spendDate), activo: spendOpen(now) },
+      // Set, and not a date with its zone: off (review R2-6).
+      noValida: spendDate === null && current.spendUntil.trim() !== "" ? current.spendUntil : null,
       modelo: model,
       apagado: inOrder({ ...base, spend: undefined }).map((a) => a.name),
       encendido: inOrder(open).map((a) => ({
@@ -8515,7 +8520,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   function spendText(out: ReturnType<typeof spendPreview>): string {
     return [
       out.gasto === null
-        ? "gasto: apagado, sin fecha"
+        ? out.noValida === null
+          ? "gasto: apagado, sin fecha"
+          : `gasto: apagado, fecha no válida: ${out.noValida}`
         : `gasto: ${out.gasto.activo ? "abierto" : "cerrado"}, fecha ${out.gasto.hasta}`,
       `${out.modelo}, con el gasto apagado: ${out.apagado.join(" > ") || "ninguna cuenta"}`,
       `${out.modelo}, con el gasto abierto: ${out.encendido.map((a) => `${a.cuenta} (${a.puntosPorHora} puntos/h)`).join(" > ") || "ninguna cuenta"}`,

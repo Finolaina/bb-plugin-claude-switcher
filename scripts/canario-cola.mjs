@@ -37,6 +37,8 @@ const PLUGIN = "claude-switcher";
 /** Lo único por lo que una fila fallida no espera nada (cola real del servidor, 2026-11-04). */
 const ARCHIVADO = "Thread is archived";
 const RESERVADO = "Fable";
+/** Con `spendUntil` abierto, el hueco con que una Ultra corre también Opus (`opusOverflowRoom`, su valor por defecto). */
+const HUECO_GASTO = 15;
 
 /** «claude-opus-5-5», «opus», «opus[1m]» → «Opus»; sin nombre conocido, el modelo que guarda el reparto. */
 export function familia(model) {
@@ -59,7 +61,7 @@ function ventana(cuenta, modelo) {
 }
 
 /** Si esta cuenta, tal como la enseña `health`, podría correr ahora un turno de `modelo`. */
-export function puedeCorrer(cuenta, modelo) {
+export function puedeCorrer(cuenta, modelo, health = {}) {
   if (cuenta.usable !== true) return false;
   const plazas = cuenta.plazas;
   if (plazas !== null && plazas !== undefined && plazas.total !== null && plazas.usadas >= plazas.total)
@@ -70,7 +72,14 @@ export function puedeCorrer(cuenta, modelo) {
   // «Esperar siempre» (Aitor, 2026-11-03): lo que no es Fable ni Haiku no
   // gasta la semanal de una cuenta que conserva Fable.
   if (modelo === RESERVADO || modelo === "Haiku") return true;
-  return cuenta.plan === "team" || exacto(ventana(cuenta, RESERVADO)) >= 100;
+  if (cuenta.plan === "team" || exacto(ventana(cuenta, RESERVADO)) >= 100) return true;
+  // Hasta la fecha de `spendUntil` (Aitor, 2026-12-22), también una Ultra con
+  // hueco y sin una marca de límite, que el plugin sí respeta ahí.
+  return (
+    health.gasto?.activo === true &&
+    (cuenta.huecoOpus ?? 0) >= HUECO_GASTO &&
+    health.limites?.some((l) => l.cuenta === cuenta.nombre && (l.modelo === "todos" || l.modelo.toLowerCase() === modelo.toLowerCase())) !== true
+  );
 }
 
 /**
@@ -117,7 +126,7 @@ export function judge({ filas, health, estado, ahora }) {
     const fallida = (fila.failureReason ?? null) !== null;
     const modelo = familia(fila.model);
     const libres = health.cuentas
-      .filter((c) => puedeCorrer(c, modelo))
+      .filter((c) => puedeCorrer(c, modelo, health))
       .map((c) => c.nombre);
     if (!fallida && libres.length > 0) conLibre[fila.threadId] = ahora;
     if (ahora - desde < UMBRAL_MS) continue;

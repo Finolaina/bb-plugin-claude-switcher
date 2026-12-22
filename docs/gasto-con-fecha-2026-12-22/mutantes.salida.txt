@@ -23,9 +23,15 @@ muerto  se mira otra vez antes de escribir
 muerto  fallo: se mira otra vez
 muerto  mira la marca nueva
 muerto  mira la fecha
+muerto  marca antes que la lectura
 muerto  Ultra marcada sin alternativa
+muerto  Ultra agotada sin alternativa
+muerto  Fable espera a la marcada
+muerto  cola sin Team sin leer marcadas
+muerto  rescate: se mira otra vez
+muerto  espera adelantada: se mira otra vez
+muerto  umbral 100 en health
 muerto  Team sin leer en la vista previa
-muerto  Team sin leer marcada
 muerto  grupos de la vista previa
 muerto  rechazo mientras se comparten
 muerto  la fecha solo cuenta para quien la usa
@@ -42,4 +48,4 @@ muerto  spend no llega a decidePlacement
 muerto  spend no llega a reserveWait
 muerto  spend no llega a placedOn
 muerto  spend no llega a decideAhead
-43 de 43 muertos
+49 de 49 muertos
