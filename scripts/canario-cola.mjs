@@ -38,7 +38,7 @@ const PLUGIN = "claude-switcher";
 const ARCHIVADO = "Thread is archived";
 const RESERVADO = "Fable";
 
-/** «claude-opus-5-5», «opus», «opus[1m]» → «Opus»; sin nombre conocido, el modelo que guarda el reparto. */
+/** «claude-opus-5-6», «opus», «opus[1m]» → «Opus»; sin nombre conocido, el modelo que guarda el reparto. */
 export function familia(model) {
   const m =
     /^claude-([a-z]+)-/.exec(model ?? "") ??
