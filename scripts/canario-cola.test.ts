@@ -399,6 +399,11 @@ describe("puedeCorrer", () => {
     expect(puedeCorrer({ ...ultra, huecoOpus: 20 }, "Opus", { gasto: { activo: true, umbral: 30 } })).toBe(false);
     expect(puedeCorrer({ ...ultra, huecoOpus: 15 }, "Opus", { ...abierto, limites: [{ cuenta: ultra.nombre, modelo: "todos" }] })).toBe(false);
     expect(puedeCorrer({ ...ultra, huecoOpus: 15 }, "Opus", { ...abierto, limites: [{ cuenta: ultra.nombre, modelo: "Fable" }] })).toBe(true);
+    // Umbral 0 y hueco sin leer, u otra familia: el plugin no la abre (GASTO-R4-006).
+    const cero = { gasto: { activo: true, umbral: 0 } };
+    expect(puedeCorrer({ ...ultra, huecoOpus: 0 }, "Sonnet", cero)).toBe(true);
+    expect(puedeCorrer({ ...ultra, huecoOpus: null }, "Opus", cero)).toBe(false);
+    expect(puedeCorrer({ ...ultra, huecoOpus: 50 }, "Otro", cero)).toBe(false);
     expect(puedeCorrer(cuenta("t", { modelos: { Fable: { pct: 100, pctExacto: 100 } } }), "Fable")).toBe(false);
   });
 });

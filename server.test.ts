@@ -22406,18 +22406,18 @@ describe("reparto por hueco 2026-11-07", () => {
         ],
       ],
     ] as const)
-      for (const meanwhile of ["nothing", "the date passes", "the automatic choice goes off"])
-        it(`${what}: the target is looked at again once the sessions are shared: ${meanwhile} (GASTO-018, GASTO-R3-004)`, async () => {
+      for (const meanwhile of ["nothing", "the date passes", "the automatic choice goes off", "its last seat goes"])
+        it(`${what}: the target is looked at again once the sessions are shared: ${meanwhile} (GASTO-018, GASTO-R3-004, GASTO-R4-003)`, async () => {
           const ends = meanwhile !== "nothing";
           const order: string[] = [];
           let release!: () => void;
           const held = new Promise<void>((resolve) => (release = resolve));
           const { h, at } = await start(
-            { spendUntil: iso(NOW + 6 * MINUTE) },
+            { spendUntil: iso(NOW + 6 * MINUTE), seatsMax: 1, seatsFollowLoad: false },
             {
               sessionsIo: oneSessionIo(order, () => held),
               environments: SITE,
-              presetEnv: {},
+              presetEnv: { "proj-2": on("spare") },
               kvPreset: { "project-models": { "proj-1": "Opus" } },
               ...(listed === undefined ? {} : { listed: [...listed] }),
               queued: [...queued],
@@ -22435,6 +22435,11 @@ describe("reparto por hueco 2026-11-07", () => {
           await vi.waitFor(() => expect(order).toEqual(["link"]));
           if (meanwhile === "the date passes") at(6 * MINUTE);
           if (meanwhile === "the automatic choice goes off") await h.harness.behavior.setSettings({ autoSwitch: false });
+          if (meanwhile === "its last seat goes") {
+            expect(await dispatch(h, "o", "proj-2", OPUS)).toEqual({ action: "proceed" });
+            const { cuentas } = JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout);
+            expect(cuentas.find((c: { nombre: string }) => c.nombre === "spare").plazas).toMatchObject({ usadas: 1, total: 1 });
+          }
           release();
           await vi.waitFor(() => expect(ends ? log(h).includes("not moved to spare") : h.envSet.length > 0).toBe(true));
           run.controller.abort();
@@ -22496,6 +22501,102 @@ describe("reparto por hueco 2026-11-07", () => {
       await failed;
       expect(await where(h)).toBe("spare");
       expect(h.retries.at(-1)).toMatchObject({ threadId: "thread-1", reason: expect.stringContaining("Waiting for Fable on spare"), sendAt: expect.any(Number) });
+    });
+
+    it("a Fable wait whose move is dropped, a sibling told to start meanwhile, keeps its send time (GASTO-R4-001)", async () => {
+      let fable = 12;
+      const order: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const { h } = await start(
+        ON,
+        { sessionsIo: oneSessionIo(order, () => held), environments: SITE, presetEnv: {} },
+        { main: () => payload(20, 10, fable), spare: () => payload(20, 10, fable), work: () => payload(100, 60, 100) },
+        ["work"],
+      );
+      expect(await dispatch(h, "thread-1", "proj-1", FABLE_ID)).toEqual({ action: "proceed" });
+      await active(h, "thread-1");
+      fable = 100;
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      const failed = h.harness.behavior.emitThreadEvent(
+        "turn.failed",
+        failure({
+          rateLimits: { ...failure().rateLimits!, windows: [{ providerKey: "primary", label: "Current session", status: "blocked", resetsAtMs: NOW + 5 * HOUR }] },
+        }),
+      );
+      await vi.waitFor(() => expect(order).toEqual(["link"]));
+      expect(await dispatch(h, "s", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      release();
+      await failed;
+      expect(log(h)).toContain("not moved to spare");
+      expect(h.envSet).toEqual([]);
+      const last = h.retries.at(-1)!;
+      expect(last.threadId).toBe("thread-1");
+      expect(last.sendAt).toBeGreaterThanOrEqual(NOW + 4 * HOUR);
+    });
+
+    for (const off of [false, true])
+      it(`a thread left in error: the automatic choice ${off ? "switched off" : "left on"} while the sessions are shared, ${off ? "neither moved nor retried" : "moved and retried"} (GASTO-R4-002)`, async () => {
+        const order: string[] = [];
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        const { h } = await start(
+          ON,
+          {
+            sessionsIo: oneSessionIo(order, () => held),
+            environments: SITE,
+            presetEnv: {},
+            // The project's own rescue leaves it where it is: bb lists none.
+            listed: [],
+            threads: { "thread-1": { status: "error" } },
+            threadEvents: {
+              "thread-1": [
+                { id: "evt_creq_1", scope: { kind: "thread" }, threadId: "thread-1", seq: 1, createdAt: NOW - HOUR, type: "client/turn/requested", data: { requestId: "creq_1", execution: { model: OPUS } } },
+                {
+                  seq: 2,
+                  type: "provider/error",
+                  data: {
+                    providerThreadId: "p",
+                    threadId: "thread-1",
+                    message: "Provider error",
+                    detail: "You've hit your session limit",
+                    errorInfo: { category: "rate-limit", providerCode: "rate_limit_event", httpStatusCode: 429 },
+                  },
+                },
+                { seq: 3, type: "provider/rateLimits/updated", data: { providerThreadId: "p", threadId: "thread-1", rateLimits: failure().rateLimits } },
+              ],
+            },
+          },
+          { main: () => payload(100, 10, 12), spare: () => payload(5, 10, 12), work: () => payload(100, 60, 0) },
+          ["work"],
+        );
+        const run = h.harness.behavior.runService("usage-refresh");
+        await vi.waitFor(() => expect(order).toEqual(["link"]));
+        if (off) await h.harness.behavior.setSettings({ autoSwitch: false });
+        release();
+        await vi.waitFor(() => expect(off ? log(h).includes("not moved to spare") : h.retries.length > 0).toBe(true));
+        run.controller.abort();
+        await run.done;
+        expect(h.envSet.map((e) => e.note)).toEqual(off ? [] : [ownNote("spare")]);
+        expect(h.retries).toHaveLength(off ? 0 : 1);
+      });
+
+    it("a seat given from the queue to an Opus turn the account cannot run any more goes back at once (GASTO-R4-004)", async () => {
+      const { h } = await start(
+        { ...ON, seatsMax: 1, seatsFollowLoad: false },
+        { presetEnv: {} },
+        { spare: () => payload(100, 100, 0), work: () => payload(100, 100, 0) },
+      );
+      const seat = async () =>
+        JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout).cuentas.find((c: { nombre: string }) => c.nombre === "main").plazas.usadas;
+      expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
+      await active(h, "m", "proj-2");
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toMatchObject({ action: "wait" });
+      await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+      // The one in the queue has the seat, its account marked just after.
+      expect(await seat()).toBe(1);
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toMatchObject({ action: "wait" });
+      expect(await seat()).toBe(0);
     });
 
     // The other moves that share the sessions first: the failure's, here.

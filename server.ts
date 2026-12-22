@@ -5206,6 +5206,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         stillValid: () =>
           current.autoSwitch &&
           standing() &&
+          // Its last seat taken meanwhile (GASTO-R4-003).
+          freeSeats(decision.account) > 0 &&
           (activity.get(projectId) ?? 0) === seen &&
           (turnEnds.get(projectId) ?? 0) === ended &&
           modelOfProject(projectId) === model,
@@ -6669,6 +6671,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         at.account !== null &&
         teamOut(at.account, model, thread.projectId)
       ) {
+        // A seat it was given there from the queue goes to the next, which
+        // may run another model (GASTO-R4-004).
+        const seat = seats.seatOf(thread.id);
+        if (seat?.state === "reserved" && seat.account === seatKey(at.account))
+          releaseSeat(thread.id, `it cannot run ${model} there now`);
         const reason = `Waiting for a Team seat that can run ${model}: the project is on ${at.account}, which ${whyOut(at.account, model, thread.projectId)}`;
         bb.log.info(`thread ${thread.id}: its message waits (${reason})`);
         return { action: "wait", reason, sendAt: deps.now() + SEAT_RECHECK_MS };
@@ -7528,30 +7535,41 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       bb.log.info(
         `thread ${event.threadId}: ${how}not moved to ${decision.account}: another move of the project is under way; retried, and placed once it is recorded`,
       );
-      await retryTurn(event, "Retrying: the project is being moved to another account", undefined, stuck);
+      // A wait keeps its send time: sent at once, it would fail again on an
+      // account out of quota (GASTO-R4-001).
+      await retryTurn(
+        event,
+        decision.kind === "wait" ? decision.reason : "Retrying: the project is being moved to another account",
+        sendAt,
+        stuck,
+      );
       return;
     }
     if (decision.account !== fromName) {
+      const standing = stands(decision.account, model, projectId);
       if (
         !(await applyAccount(projectId, accountOrDefault(decision.account), from, {
           forThread: event.threadId,
           keepPin: otherModel(model),
-          // Not a wait: dropped, it would lose its send time (GASTO-R1-002).
-          ...(decision.kind === "wait" ? {} : { stillValid: stands(decision.account, model, projectId) }),
+          // Not looked at again for a wait: its account takes no turn yet
+          // (GASTO-R1-002). A rescue stops with the automatic choice
+          // switched off, a wait or not (GASTO-R4-002).
+          stillValid: () => (!stuck || current.autoSwitch) && (decision.kind === "wait" || standing()),
         }))
       ) {
         // Moved by a placement before a turn while the sessions were shared
         // (that move, decided later, stands), or its target marked or closed
         // meanwhile (see stands). Nothing is recorded; the turn is
-        // retried at once where the project is now (it is judged again if
-        // it fails there).
+        // retried where the project is now (it is judged again if it fails
+        // there), at once unless it was to wait (GASTO-R4-001).
+        if (stuck && !current.autoSwitch) return;
         bb.log.info(
           `thread ${event.threadId}: ${how}not moved to ${decision.account} (the project's account changed meanwhile); retried where the project is now`,
         );
         await retryTurn(
           event,
-          "Retrying: the project stays on its account for now",
-          undefined,
+          decision.kind === "wait" ? decision.reason : "Retrying: the project stays on its account for now",
+          sendAt,
           stuck,
         );
         return;
@@ -8147,7 +8165,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       !(await applyAccount(projectId, accountOrDefault(to), from, {
         forThread: threadId,
         keepPin: otherModel(model),
-        stillValid: () => current.autoSwitch && standing(),
+        // Or its last seat taken (GASTO-R4-003).
+        stillValid: () => current.autoSwitch && standing() && freeSeats(to) > 0,
       }))
     )
       return;

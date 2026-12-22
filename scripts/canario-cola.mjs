@@ -74,10 +74,13 @@ export function puedeCorrer(cuenta, modelo, health = {}) {
   // Hasta la fecha de `spendUntil` (Aitor, 2026-12-22), también una Ultra con
   // hueco y sin una marca de límite, que el plugin sí respeta ahí. El umbral
   // es el del ajuste; `huecoOpus` va a una décima: a 0,05 puntos del corte
-  // puede contar como libre una que no lo es.
+  // puede contar como libre una que no lo es. Sin hueco conocido (lectura
+  // vieja), el plugin no la abre.
   return (
+    (modelo === "Opus" || modelo === "Sonnet") &&
     health.gasto?.activo === true &&
-    (cuenta.huecoOpus ?? 0) >= health.gasto.umbral &&
+    typeof cuenta.huecoOpus === "number" &&
+    cuenta.huecoOpus >= health.gasto.umbral &&
     health.limites?.some((l) => l.cuenta === cuenta.nombre && (l.modelo === "todos" || l.modelo.toLowerCase() === modelo.toLowerCase())) !== true
   );
 }

@@ -98,6 +98,9 @@ Team con plaza, o se queda si ninguna puede y hay hueco. No se corta ningún tur
   una espera ya puesta.
 - La garantía de no arrancar en una cuenta marcada vale para Opus y Sonnet con otro modelo de reserva (producción: Fable).
   Con Opus de reserva, lo que se aparta es Fable, y los cambios de la cola y de `teamOut` le alcanzan a él (GASTO-R3-002).
+- `spend` cuenta como ocupada una plaza reservada por un turno que no arrancó hasta que algo la caduca: puede dejar fuera
+  una Ultra llena por ella unos 90 s o hasta el siguiente refresco. Solo afecta a la vista previa: un despacho real caduca
+  las reservas antes de elegir (GASTO-R4-005).
 
 ## Pruebas
 

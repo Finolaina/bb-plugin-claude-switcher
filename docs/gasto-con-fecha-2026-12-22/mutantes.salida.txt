@@ -41,6 +41,12 @@ muerto  grupos de la vista previa
 muerto  rechazo mientras se comparten
 muerto  la fecha solo cuenta para quien la usa
 muerto  una espera no se descarta
+muerto  espera adelantada: última plaza
+muerto  rescate: última plaza
+muerto  hilo en error: cambio automático apagado al escribir
+muerto  hilo en error: apagado, no se reintenta
+muerto  una espera descartada conserva su hora
+muerto  la plaza de quien no puede correr se suelta
 muerto  cambio automático apagado
 muerto  aviso de Opus en una marcada
 muerto  día que no existe
@@ -53,4 +59,4 @@ muerto  spend no llega a decidePlacement
 muerto  spend no llega a reserveWait
 muerto  spend no llega a placedOn
 muerto  spend no llega a decideAhead
-54 de 54 muertos
+60 de 60 muertos
