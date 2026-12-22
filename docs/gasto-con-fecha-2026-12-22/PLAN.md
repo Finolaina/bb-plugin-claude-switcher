@@ -20,25 +20,35 @@ alguien esperando. De los 100 últimos movimientos de proyecto, 39 fueron por un
 
 ## Cambio
 
-1. Ajuste nuevo `spendUntil` (texto, por defecto ""): fecha ISO 8601 CON zona. Vacío = apagado. Pasada la fecha,
-   apagado sin que nadie haga nada: se evalúa con el reloj en cada decisión (`now < until`, corte exacto: en el
-   instante de la fecha ya está apagado). Un texto que no es una fecha con zona = apagado y un aviso en el registro.
-   El servidor lo resuelve a un booleano `spendNow` en `reserveOf()`, que ya usan todos los caminos, y se reenvía por
-   `decideSwitch`, `decidePlacement`, `reserveWait` y `decideAhead` como `opusOverflowRoom`.
-2. `overflowsByRoom`: con `spendNow`, no exige `noTeamTakes`. El umbral sigue siendo `opusOverflowRoom` y el hueco
-   sigue guardando lo que Fable necesita. Con `opusOverflowRoom` 100, el modo no abre nada: esa orden manda.
-3. `afterTeams`: con `spendNow` es falso. Las Ultra admitidas compiten con las Team.
-4. `rank()` con `spendNow` y un modelo apartado de la reserva (`holdsForReserve`): `[0, guardada para el usuario,
-sesión ≥ 75 %, −ritmo, cuarto de sesión, fecha de corte, sesión]`. `ritmo` = puntos que se perderían ÷ horas hasta
-   su reinicio semanal: primero la que antes se reinicia y más le sobra.
+1. Ajuste nuevo `spendUntil` (texto, por defecto ""): fecha ISO 8601 CON zona. Vacío = apagado. Un texto que no es una
+   fecha con zona = apagado y un aviso en el registro. Pasada la fecha, apagado sin que nadie haga nada.
+2. Viaja como dato, no como booleano: `ChoiceOptions.spend = { until, room, at }`. `until`, la fecha; `room`, el
+   `opusOverflowRoom` CONFIGURADO; `at`, la hora para la que se juzga. Lo pone `reserveOf()` con `at` = ahora. Donde se
+   proyecta una espera (`reservedFor`, la espera de `decideSwitch`, `reserveWait`) se juzga con `at` = hora de envío:
+   una espera que cruza la caducidad encuentra la Ultra ya reservada (GASTO-003). Abierto si `at < until`: en el
+   instante de la fecha ya está cerrado.
+3. `opensToSpend(cuenta, opciones)`, función nueva: con `spend` abierto, `room` < 100, un turno de Opus o Sonnet (solo
+   esos dos nombres, GASTO-006) apartado de la reserva (`holdsForReserve`), una Max/Ultra con `opusRoom` >= `spend.room`.
+   `spendsReservedWeekly` la deja pasar. `overflowsByRoom` NO cambia: la salida por espera larga (umbral −∞) sigue
+   exigiendo `noTeamTakes` y no toca `spend.room` (GASTO-001).
+4. `afterTeams`: falso para una cuenta de `opensToSpend`, y para una con Fable agotado hasta la semanal mientras el modo
+   esté abierto. Compiten con las Team.
+5. `rank()` con el modo abierto y un turno de Opus o Sonnet: `[tras las Team, guardada para el usuario, sesión ≥ 75 %,
+   −ritmo, cuarto de sesión, fecha de corte, sesión]`. `ritmo` = puntos que se perderían ÷ horas hasta su reinicio
+   semanal: primero la que antes se reinicia y más le sobra.
    - Ultra: puntos = `opusRoom`; si Fable está agotado hasta la semanal, `100 − semanal`.
    - Team: puntos = `(100 − semanal) × 0,58`: un punto de semanal de una Team vale 0,58 de una Ultra (300 $ frente a
      520 $ por ventana de Fable, y ambas gastan 51-52 puntos; medido el 2026-12-10 fuera del repo).
-   - Sin reinicio conocido o ya pasado: ritmo 0.
-5. Nada cambia para Fable ni Haiku, en las cuentas agotadas, marcadas, vetadas o sin plaza, ni en las plazas.
-6. `health`: línea `gasto abierto hasta <fecha>` y campo JSON `gasto: {hasta, activo}`.
-7. Orden de solo lectura `bb claude-switcher spend`: estado del modo y orden de cuentas para un turno de Opus con el
-   modo apagado y encendido. No cambia nada; es la prueba en seco.
+   - Sin reinicio conocido, ya pasado, o lectura obsoleta (`stale`): ritmo 0 (GASTO-007).
+6. `spend` se reenvía en TODOS los sitios que reconstruyen opciones: `decideSwitch`, `decidePlacement`, `reserveWait`,
+   `decideAhead` y `placedOn` (GASTO-005).
+7. El cambio anticipado (`aheadTargets`) descarta también las cuentas con marca de límite vigente
+   (`limitedUntil(nombre, modelo, proyecto)`), como la colocación (GASTO-002). La cuenta de origen se sigue evaluando.
+   Cierra además TEAMRESET-001, apuntado en la 0.2.55, con el modo encendido o apagado.
+8. Nada más cambia para Fable ni Haiku, ni en las cuentas agotadas, vetadas o sin plaza, ni en las plazas.
+9. `health`: línea `gasto abierto hasta <fecha>` y campo JSON `gasto: {hasta, activo}`.
+10. Orden de solo lectura `bb claude-switcher spend`: estado del modo y orden de cuentas para un turno de Opus con el
+    modo apagado y encendido. No cambia nada; es la prueba en seco.
 
 Encender: `bb plugin config claude-switcher set spendUntil 2026-12-25T12:00:00+01:00`.
 Apagar: `bb plugin config claude-switcher unset spendUntil`.
@@ -52,13 +62,20 @@ Team con plaza, o se queda si ninguna puede y hay hueco. No se corta ningún tur
 
 - Solo decide dónde va lo que se coloca o se mueve; no saca de su cuenta a un proyecto que está bien.
 - `ritmo` no tiene escalones: los proyectos nuevos se amontonan en una cuenta hasta llenar plazas o bajar su ritmo.
-- Las lecturas van hasta `refreshMinutes` por detrás.
+- Un proyecto nuevo lo coloca `thread.created` con el orden de Fable, porque el modelo del hilo aún no se conoce. Si cae
+  en una Ultra admitida, su primer turno de Opus se queda ahí sin comparar ritmos (GASTO-004). Se acepta: esa cuenta
+  también tiene hueco de sobra, y moverlo costaría otra escritura del proyecto. El ritmo decide cuando hay que mover.
+- Una lectura vale hasta dos `refreshMinutes` (`readStale`); después no abre ninguna Ultra por hueco y su ritmo es 0.
+  `reserveSpentTillWeekly` sigue admitiendo una lectura obsoleta, como hoy.
 - Un restablecimiento pulsado a mano en la web no levanta las marcas de límite: hay que dar `unblock <cuenta>`.
 
 ## Pruebas
 
-- `policy`: Ultra con hueco 15 entra y con 14,9 no; con `spendNow` falso, orden idéntico al de la 0.2.56; el ritmo
-  ordena Ultra y Team; Team al 75 % de sesión detrás y al 74 % no; Fable y Haiku sin cambios; umbral 100 cierra.
-- `switch`: un Opus en una Ultra con hueco se queda; sin el modo se va a la Team.
-- servidor: el ajuste con la fecha en el futuro, en el instante exacto y pasada; texto inválido y fecha sin zona.
+- `policy`: hueco 15 entra y 14,9 no; sin `spend`, orden idéntico al de la 0.2.56; el ritmo ordena Ultra y Team; Team al
+  75 % de sesión detrás y al 74 % no; lectura obsoleta; Fable y Haiku sin cambios, también con Opus de modelo preferido;
+  umbral 100 cierra; corte exacto de la fecha.
+- `switch`: un Opus en una Ultra con hueco se queda y sin el modo se va a la Team; una espera que cruza la caducidad no
+  cuenta con la Ultra; `opusInstead` con Fable agotado sigue avisando.
+- servidor: fecha futura, instante exacto y pasada; texto inválido y sin zona; espera vencida con hueco negativo y una
+  Team que se libera; cambio anticipado con una Ultra marcada por un 429.
 - Mutantes en `docs/gasto-con-fecha-2026-12-22/mutantes.py`.
