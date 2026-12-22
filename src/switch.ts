@@ -17,12 +17,14 @@ import {
   modelWindow,
   reserving,
   RESET_TOGETHER_MS,
+  judgedAt,
   spendsReservedWeekly,
   teamLosesWeekly,
   teamSparesReserve,
   type AccountUsage,
   type Choice,
   type ChoiceOptions,
+  type SpendWindow,
   type UsageWindow,
 } from "./policy.js";
 
@@ -75,6 +77,8 @@ export interface SwitchInput {
   reserveShare?: number;
   /** See ChoiceOptions.opusOverflowRoom. */
   opusOverflowRoom?: number;
+  /** See ChoiceOptions.spend. */
+  spend?: SpendWindow;
   /**
    * See ChoiceOptions.noTeamTakes. `ruledOut`: the account the turn just
    * failed on, never a Team that takes it (Codex r1 medium 5); null for a
@@ -390,6 +394,7 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
     reserveSpareUpTo: input.reserveSpareUpTo,
     reserveShare: input.reserveShare,
     opusOverflowRoom: input.opusOverflowRoom,
+    spend: input.spend,
     noTeamTakes:
       teamTakes === undefined
         ? undefined
@@ -477,11 +482,11 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
     // past, reported or measured, does not date the send before now.
     const sendBy =
       Math.max(at, input.now) + RESET_BUFFER_MS + RESET_JITTER_MS;
-    if (spendsReservedWeekly(settle(account, sendBy), options)) {
+    if (spendsReservedWeekly(settle(account, sendBy), judgedAt(options, sendBy))) {
       reserved = true;
       continue;
     }
-    const late = afterTeams(account, options);
+    const late = afterTeams(account, judgedAt(options, sendBy));
     if (
       earliest === null ||
       at < earliest.at ||
@@ -693,6 +698,8 @@ export interface PlacementInput {
   reserveShare?: number;
   /** See ChoiceOptions.opusOverflowRoom. */
   opusOverflowRoom?: number;
+  /** See ChoiceOptions.spend. */
+  spend?: SpendWindow;
   /** See ChoiceOptions.noTeamTakes. */
   noTeamTakes?: (model: string) => boolean;
   /**
@@ -877,6 +884,7 @@ export function decidePlacement(input: PlacementInput): PlacementDecision {
     reserveSpareUpTo: input.reserveSpareUpTo,
     reserveShare: input.reserveShare,
     opusOverflowRoom: input.opusOverflowRoom,
+    spend: input.spend,
     noTeamTakes: input.noTeamTakes,
     savedForUser: input.savedForUser,
     now: input.now,
@@ -1139,6 +1147,7 @@ export function reserveWait(
     reserveSpareUpTo: input.reserveSpareUpTo,
     reserveShare: input.reserveShare,
     opusOverflowRoom: input.opusOverflowRoom,
+    spend: input.spend,
     noTeamTakes: input.noTeamTakes,
     now: input.now,
   };
@@ -1163,8 +1172,8 @@ export function reserveWait(
     // As in decideSwitch: judged as the account will be when the turn is
     // sent, a Max account whose reserved window resets keeps it again.
     const sendBy = Math.max(at, input.now) + RESET_BUFFER_MS + RESET_JITTER_MS;
-    if (spendsReservedWeekly(settle(account, sendBy), options)) continue;
-    const late = afterTeams(account, options);
+    if (spendsReservedWeekly(settle(account, sendBy), judgedAt(options, sendBy))) continue;
+    const late = afterTeams(account, judgedAt(options, sendBy));
     const loses = teamLosesWeekly(account, input.now);
     if (
       earliest === null ||
@@ -1202,6 +1211,7 @@ export function placedOn(input: PlacementInput): string | null {
         reserveSpareUpTo: input.reserveSpareUpTo,
         reserveShare: input.reserveShare,
         opusOverflowRoom: input.opusOverflowRoom,
+        spend: input.spend,
         noTeamTakes: input.noTeamTakes,
       },
     )?.account ?? null
@@ -1226,6 +1236,8 @@ export interface AheadInput {
   reserveShare?: number;
   /** See ChoiceOptions.opusOverflowRoom. */
   opusOverflowRoom?: number;
+  /** See ChoiceOptions.spend. */
+  spend?: SpendWindow;
   /** See ChoiceOptions.noTeamTakes. */
   noTeamTakes?: (model: string) => boolean;
   /** Share of a window (session, weekly or the preferred model's) at which the project moves ahead of the limit. */
@@ -1280,6 +1292,7 @@ export function decideAhead(input: AheadInput): AheadDecision {
     reserveSpareUpTo: input.reserveSpareUpTo,
     reserveShare: input.reserveShare,
     opusOverflowRoom: input.opusOverflowRoom,
+    spend: input.spend,
     noTeamTakes: input.noTeamTakes,
     freeSeats: input.freeSeats,
     savedForUser: input.savedForUser,

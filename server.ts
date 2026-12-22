@@ -128,6 +128,8 @@ import {
   opusRoom,
   reserveToSpare,
   reserving,
+  judgedAt,
+  parseSpendUntil,
   spendsReservedWeekly,
   type AccountUsage,
 } from "./src/policy.js";
@@ -748,6 +750,15 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         "With no Team seat able to take an Opus or Sonnet turn (quota and a free seat), the turn runs on the Max or Ultra account with the most room for another model (see above) if that room is at least this, after every Team seat; with none, it waits for a Team seat as before, and a turn held that way longer than the maximum automatic wait takes the Ultra with the most room whatever it is. 100 = never (Opus and Sonnet only by Team, as before).",
       default: 15,
     },
+    // Aitor 2026-12-22: «tenemos que gastar en tres días mucho … sobre todo
+    // en las cuentas Ultra». Off by default, and off by itself at its date.
+    spendUntil: {
+      type: "string",
+      label: "Opus and Sonnet spend the Max and Ultra accounts too until (date)",
+      description:
+        "Until this date (ISO 8601 with its time zone, for example 2026-12-25T12:00:00+01:00), an Opus or Sonnet turn also runs on a Max or Ultra account with a Team seat free, when the account's room for another model (see above) is at least the setting above, so the preferred model keeps what it needs; and, Team seats included, the account that would lose the most weekly soonest goes first. A project already where it can run stays. Empty, a text that is not such a date, or the date past = off: the usual rule. No effect with the setting above at 100.",
+      default: "",
+    },
     stuckMoveMinutes: {
       type: "number",
       label: "A project moved for a seat with threads at work stays (minutes)",
@@ -917,6 +928,16 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     bb.realtime.publish(ADVICE_CHANGED, { threadId });
   }
   let current = await settings.get();
+  /** The date of `spendUntil`; null: none, or not a date with its zone. */
+  let spendDate = readSpendDate(current.spendUntil);
+  function readSpendDate(text: string): number | null {
+    const date = parseSpendUntil(text);
+    if (date === null && text.trim() !== "")
+      bb.log.warn(
+        `spendUntil «${text}» is not a date with its time zone (2026-12-25T12:00:00+01:00): Opus and Sonnet follow the usual rule`,
+      );
+    return date;
+  }
   /**
    * The reserved model and how much of it a turn in another model may spend
    * (see ChoiceOptions.reserveSpareUpTo). `projectId`: a Team without a
@@ -928,6 +949,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     reserveShare: current.reserveShare,
     opusOverflowRoom: current.opusOverflowRoom,
     noTeamTakes: (model: string) => noTeamTakes(model, undefined, undefined, projectId),
+    // Its own room, the one set: reserveFor lowers opusOverflowRoom only.
+    ...(spendDate === null
+      ? {}
+      : { spend: { until: spendDate, room: current.opusOverflowRoom, at: deps.now() } }),
   });
   settings.onChange((next) => {
     const moved =
@@ -942,6 +967,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // the seats it has taken (Astra SEATS-R08).
     if (next.defaultAccountName !== current.defaultAccountName)
       seatKeys.set(next.defaultAccountName, seatKey(current.defaultAccountName));
+    if (next.spendUntil !== current.spendUntil) spendDate = readSpendDate(next.spendUntil);
     current = next;
     // A Map visits no key deleted before its turn: the current one may go.
     if (!next.autoSwitch) {
@@ -3015,10 +3041,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     if (known === undefined || known.unknown === true) return false;
     const sendBy =
       Math.max(at, deps.now()) + RESET_BUFFER_MS + RESET_JITTER_MS;
-    return spendsReservedWeekly(settle(known, sendBy), {
-      preferredModel: model,
-      ...reserveOf(projectId),
-    });
+    // The date of `spendUntil` too, as the turn is sent (GASTO-003).
+    return spendsReservedWeekly(
+      settle(known, sendBy),
+      judgedAt({ preferredModel: model, ...reserveOf(projectId) }, sendBy),
+    );
   }
 
   /**
@@ -4523,7 +4550,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const left = aheadLeft.get(projectId);
     return measuredAccounts(model).filter((usage) => {
       if (usage.name === fromName) return true;
-      if (sessionLostOn(usage.name, projectId) !== null) return false;
+      // Nor one a mark stands on for the model, a session lost or a 429: its
+      // read lags the 429, and the next placement would move the project
+      // again (GASTO-002; TEAMRESET-001 of 0.2.55).
+      if (limitedUntil(usage.name, model, projectId) !== null) return false;
       if (
         left !== undefined &&
         usage.name === left.account &&
