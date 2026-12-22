@@ -48,8 +48,9 @@ alguien esperando. De los 100 últimos movimientos de proyecto, 39 fueron por un
    Cierra además TEAMRESET-001, apuntado en la 0.2.55, con el modo encendido o apagado.
    Tras compartir las sesiones (hasta 2 s) y antes de escribir, `moveAhead` repite por `stillValid` la misma decisión
    solo con ese destino: marca, plaza, umbral, ajustes y hora de ese momento (GASTO-010, GASTO-017). El cambio tras un
-   fallo, el rescate del refresco y la espera adelantada miran que no haya marca nueva en el destino ni haya acabado el
-   modo (`stands`, GASTO-018).
+   fallo, el rescate del refresco y la espera adelantada miran que no haya marca ni rechazo nuevos en el destino ni haya
+   acabado el modo para un turno al que afecte (`stands`, GASTO-018, GASTO-R1-002 y R1-004). Una espera no se descarta:
+   perdería su hora de envío.
    Un turno de Opus o Sonnet no arranca en una cuenta con marca vigente, tampoco en una Ultra ni sin otra alternativa:
    espera (`teamOut`, GASTO-014).
    La cola donde espera un turno (`otherThatRuns`, medidas y Team sin leer) descarta las cuentas con marca (GASTO-008).
@@ -83,6 +84,11 @@ Team con plaza, o se queda si ninguna puede y hay hueco. No se corta ningún tur
   (GASTO-011). Es anterior a este cambio y afecta por igual a todos los caminos. En producción las 12 cuentas son
   distintas, así que hoy no ocurre. Se apunta, no se arregla aquí.
 - Un restablecimiento pulsado a mano en la web no levanta las marcas de límite: hay que dar `unblock <cuenta>`.
+
+- El hueco de una Ultra al acabar una espera se mira en la hora de envío más tardía posible (30 s de retardo), y la fecha
+  en la exacta (GASTO-R1-005). Con un reinicio dentro de esos 30 s la espera puede elegir una Ultra que aún no tiene
+  hueco: al salir, el turno se coloca otra vez con los datos de ese momento.
+- La garantía de no arrancar en una cuenta marcada vale para Opus y Sonnet con otro modelo de reserva (producción: Fable).
 
 ## Pruebas
 

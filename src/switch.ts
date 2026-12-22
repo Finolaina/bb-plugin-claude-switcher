@@ -1212,6 +1212,8 @@ export function reserveWait(
 export function placedOn(input: PlacementInput): string | null {
   const decision = decidePlacement(input);
   if (decision.kind === "move") return decision.account;
+  // Kept where a mark stands, it waits there (GASTO-R1-007).
+  if (markedOut(input, input.currentAccount)) return null;
   return (
     chooseAccount(
       input.accounts

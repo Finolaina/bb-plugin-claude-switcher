@@ -124,6 +124,10 @@ describe("before a turn", () => {
 
   it("placedOn names the Ultra the turn stays on (GASTO-005)", () => {
     expect(placedOn(place({}))).toBe("u");
+    // Marked, with nowhere else to go, the turn waits: named nowhere (GASTO-R1-007).
+    const alone = place({ accounts: [ultra("u", 10, 10)], limitedUntil: () => NOW + HOUR });
+    expect(decidePlacement(alone)).toMatchObject({ kind: "keep", why: "current-blocked" });
+    expect(placedOn(alone)).toBeNull();
   });
 });
 

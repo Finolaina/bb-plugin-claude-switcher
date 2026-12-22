@@ -25,6 +25,13 @@ muerto  mira la marca nueva
 muerto  mira la fecha
 muerto  Ultra marcada sin alternativa
 muerto  Team sin leer en la vista previa
+muerto  Team sin leer marcada
+muerto  grupos de la vista previa
+muerto  rechazo mientras se comparten
+muerto  la fecha solo cuenta para quien la usa
+muerto  una espera no se descarta
+muerto  cambio automático apagado
+muerto  aviso de Opus en una marcada
 muerto  día que no existe
 muerto  umbral del modo en el servidor
 muerto  cambio del ajuste en caliente
@@ -35,4 +42,4 @@ muerto  spend no llega a decidePlacement
 muerto  spend no llega a reserveWait
 muerto  spend no llega a placedOn
 muerto  spend no llega a decideAhead
-36 de 36 muertos
+43 de 43 muertos

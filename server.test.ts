@@ -22327,16 +22327,80 @@ describe("reparto por hueco 2026-11-07", () => {
       expect(await where(h)).toBe("work");
     });
 
+    it("`spend` keeps the placement's groups: a Team seat read before one known by its login, however full its session (GASTO-R1-006)", async () => {
+      const { h } = await start({}, {}, { spare: () => payload(80, 2, 0), work: () => null });
+      const out = JSON.parse((await h.harness.behavior.runCli(["spend", "--json"])).stdout);
+      expect(out.apagado).toEqual(["spare", "work"]);
+      expect(out.encendido.map((a: { cuenta: string }) => a.cuenta)).toEqual(["main", "spare", "work"]);
+    });
+
+    it("on a Team seat never read a 429 marks, with no other account able, a turn waits too (GASTO-R1-001)", async () => {
+      for (const settings of [ON, {}]) {
+        const { h } = await start(
+          settings,
+          { presetEnv: { "proj-1": on("work"), "proj-2": on("work") } },
+          { main: () => payload(5, 100, 100), work: () => null },
+        );
+        expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
+        await active(h, "m", "proj-2");
+        await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+        const asked = await dispatch(h, "n", "proj-1", OPUS);
+        expect(asked.action).toBe("wait");
+        expect(asked.reason).toContain("the project is on work");
+        h.harness.dispose();
+      }
+    });
+
+    it("a Fable wait set while `spendUntil` ends keeps its account and its send time (GASTO-R1-002)", async () => {
+      let session = 20;
+      const order: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const { h, at } = await start(
+        { spendUntil: iso(NOW + 6 * MINUTE) },
+        { sessionsIo: oneSessionIo(order, () => held), environments: SITE, presetEnv: {} },
+        { main: () => payload(session, 10, 12), spare: () => payload(session, 10, 12), work: () => payload(100, 60, 100) },
+        ["work"],
+      );
+      expect(await dispatch(h, "thread-1", "proj-1", FABLE_ID)).toEqual({ action: "proceed" });
+      await active(h, "thread-1");
+      session = 100;
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      const failed = h.harness.behavior.emitThreadEvent(
+        "turn.failed",
+        failure({
+          rateLimits: { ...failure().rateLimits!, windows: [{ providerKey: "primary", label: "Current session", status: "blocked", resetsAtMs: NOW + 5 * HOUR }] },
+        }),
+      );
+      await vi.waitFor(() => expect(order).toEqual(["link"]));
+      at(6 * MINUTE);
+      release();
+      await failed;
+      expect(await where(h)).toBe("spare");
+      expect(h.retries.at(-1)).toMatchObject({ threadId: "thread-1", reason: expect.stringContaining("Waiting for Fable on spare"), sendAt: expect.any(Number) });
+    });
+
     // The other moves that share the sessions first: the failure's, here.
     // proj-1 fails on main and is to go to spare; meanwhile, the date passes
     // or a turn of proj-2 gets a 429 on spare.
-    for (const [what, meanwhile, to] of [
+    for (const [what, meanwhile, to, model = OPUS] of [
       ["nothing happens", async () => {}, "spare"],
       ["`spendUntil` ends", async (_h: unknown, at: (ms: number) => void) => at(6 * MINUTE), "main"],
+      // The date decides nothing for Fable (GASTO-R1-002).
+      ["`spendUntil` ends, a Fable turn", async (_h: unknown, at: (ms: number) => void) => at(6 * MINUTE), "spare", FABLE_ID],
       [
         "a 429 marks it",
         async (h: Awaited<ReturnType<typeof host>>) =>
           h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" })),
+        "main",
+      ],
+      [
+        "it refuses a turn",
+        async (h: Awaited<ReturnType<typeof host>>) =>
+          h.harness.behavior.emitThreadEvent(
+            "turn.failed",
+            failure({ threadId: "m", requestId: "creq_m", errorInfo: { category: "unauthorized", providerCode: null, httpStatusCode: 403 }, rateLimits: null }),
+          ),
         "main",
       ],
     ] as const)
@@ -22354,7 +22418,7 @@ describe("reparto por hueco 2026-11-07", () => {
         expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
         expect(await where(h, "proj-2")).toBe("spare");
         await active(h, "m", "proj-2");
-        expect(await dispatch(h, "thread-1", "proj-1", OPUS)).toEqual({ action: "proceed" });
+        expect(await dispatch(h, "thread-1", "proj-1", model)).toEqual({ action: "proceed" });
         await active(h, "thread-1");
         const failed = h.harness.behavior.emitThreadEvent("turn.failed", failure());
         await vi.waitFor(() => expect(order).toEqual(["link"]));
@@ -22365,8 +22429,8 @@ describe("reparto por hueco 2026-11-07", () => {
         expect(h.retries.some((r) => r.threadId === "thread-1")).toBe(true);
       });
 
-    it("ahead of the limit, the last seat of the target taken while the sessions are shared: nothing is written (GASTO-017)", async () => {
-      for (const taken of [false, true]) {
+    it("ahead of the limit, the last seat of the target taken, or the automatic choice switched off, while the sessions are shared: nothing is written (GASTO-017, GASTO-R1-003)", async () => {
+      for (const what of ["nothing", "seat", "off"]) {
         const order: string[] = [];
         let release!: () => void;
         const held = new Promise<void>((resolve) => (release = resolve));
@@ -22382,13 +22446,14 @@ describe("reparto por hueco 2026-11-07", () => {
         await h.harness.behavior.callRpc("accounts_refresh", null);
         const ahead = h.harness.behavior.emitThreadEvent("thread.idle", { thread: thread({ id: "thread-1", projectId: "proj-1" }), lastAssistantText: null });
         await vi.waitFor(() => expect(order).toEqual(["link"]));
-        if (taken) {
+        if (what === "off") await h.harness.behavior.setSettings({ autoSwitch: false });
+        if (what === "seat") {
           expect(await dispatch(h, "o", "proj-2", OPUS)).toEqual({ action: "proceed" });
           expect(await where(h, "proj-2")).toBe("spare");
         }
         release();
         await ahead;
-        expect(await where(h)).toBe(taken ? "main" : "spare");
+        expect(await where(h)).toBe(what === "nothing" ? "spare" : "main");
         h.harness.dispose();
       }
     });

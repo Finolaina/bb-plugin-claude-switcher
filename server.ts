@@ -129,11 +129,14 @@ import {
   reserveToSpare,
   reserving,
   accountsInOrder,
+  afterTeams,
+  spendingNow,
   judgedAt,
   parseSpendUntil,
   spendRate,
   spendsReservedWeekly,
   type AccountUsage,
+  type ChoiceOptions,
 } from "./src/policy.js";
 import {
   usageFetchMethod,
@@ -3056,14 +3059,17 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   /**
    * For applyAccount's stillValid: the move to `name` decided now still
    * stands once the sessions are shared (up to SESSIONS_LIMIT_MS). False
-   * with a mark on it that was not there, or lasts longer, or with
-   * `spendUntil` ended meanwhile (GASTO-018).
+   * with a mark on it that was not there, or lasts longer, with a refusal,
+   * or, for a turn it decides on, with `spendUntil` ended meanwhile
+   * (GASTO-018, GASTO-R1-002 and 004).
    */
   function stands(name: string, model: string, projectId: string): () => boolean {
     const mark = limitedUntil(name, model, projectId) ?? 0;
-    const open = spendOpen(deps.now());
+    const spending = () => spendingNow({ preferredModel: model, ...reserveOf(projectId) });
+    const open = spending();
     return () =>
-      (limitedUntil(name, model, projectId) ?? 0) <= mark && spendOpen(deps.now()) === open;
+      !refusing(name) &&
+      (limitedUntil(name, model, projectId) ?? 0) <= mark && spending() === open;
   }
 
   /**
@@ -4647,7 +4653,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         // another project may have marked the target or taken its last seat,
         // or `spendUntil` or this kind of move ended, meanwhile: the same
         // decision again, with that target only (GASTO-010, GASTO-017).
-        stillValid: () => decide(decision.account).kind === "move",
+        stillValid: () => current.autoSwitch && decide(decision.account).kind === "move",
       }))
     )
       return;
@@ -5720,11 +5726,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   function teamOut(name: string, model: string, projectId?: string): boolean {
     if (!heldModel(model)) return false;
     const usage = measuredAccounts(model).find((a) => a.name === name);
-    if (usage === undefined || usage.unknown === true) return false;
-    // A mark standing for the model: out whatever its read says, as in the
-    // placement (Astra r8 medium 1).
+    // A mark standing for the model: out whatever its read says, or with none
+    // (GASTO-R1-001), as in the placement (Astra r8 medium 1).
     if (limitedUntil(name, model, projectId) !== null) return true;
-    if (usage.team !== true) return false;
+    if (usage === undefined || usage.unknown === true || usage.team !== true) return false;
     const settled = settle(usage, deps.now());
     return !(isUsable(settled) && canRunModel(settled, model));
   }
@@ -7526,7 +7531,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         !(await applyAccount(projectId, accountOrDefault(decision.account), from, {
           forThread: event.threadId,
           keepPin: otherModel(model),
-          stillValid: stands(decision.account, model, projectId),
+          // Not a wait: dropped, it would lose its send time (GASTO-R1-002).
+          ...(decision.kind === "wait" ? {} : { stillValid: stands(decision.account, model, projectId) }),
         }))
       ) {
         // Moved by a placement before a turn while the sessions were shared
@@ -8484,19 +8490,23 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const now = deps.now();
     const model = FALLBACK_MODEL;
     const measured = measuredAccounts(model);
-    // The Team seats known by their login only too, as the placement takes
-    // them (GASTO-019).
-    const accountsNow = [
-      ...measured.filter((a) => a.unknown !== true).map((a) => settle(a, now)),
-      ...unreadTeamSeats({ accounts: measured, unreadTeams: unreadTeams(model), currentAccount: "", now }),
-    ].filter((a) => limitedUntil(a.name, model) === null);
+    const free = (a: AccountUsage) => limitedUntil(a.name, model) === null;
+    const known = measured.filter((a) => a.unknown !== true && free(a)).map((a) => settle(a, now));
+    const unread = unreadTeamSeats({ accounts: measured, unreadTeams: unreadTeams(model), currentAccount: "", now }).filter(free);
+    // As the placement takes them (chooseTeamsFirst): the Team seats known by
+    // their login only after the measured accounts, before those that come
+    // after every Team seat (GASTO-019, GASTO-R1-006).
+    const inOrder = (options: ChoiceOptions) =>
+      [known.filter((a) => !afterTeams(a, options)), unread, known.filter((a) => afterTeams(a, options))].flatMap((group) =>
+        accountsInOrder(group, options),
+      );
     const base = { preferredModel: model, ...reserveOf(), now, freeSeats };
     const open = { ...base, spend: { until: Infinity, room: current.opusOverflowRoom, at: now } };
     return {
       gasto: spendDate === null ? null : { hasta: isoInZone(spendDate), activo: spendOpen(now) },
       modelo: model,
-      apagado: accountsInOrder(accountsNow, { ...base, spend: undefined }).map((a) => a.name),
-      encendido: accountsInOrder(accountsNow, open).map((a) => ({
+      apagado: inOrder({ ...base, spend: undefined }).map((a) => a.name),
+      encendido: inOrder(open).map((a) => ({
         cuenta: a.name,
         puntosPorHora: Math.round(spendRate(a, open) * 100) / 100,
       })),
