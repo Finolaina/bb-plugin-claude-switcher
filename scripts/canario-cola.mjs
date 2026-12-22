@@ -37,8 +37,6 @@ const PLUGIN = "claude-switcher";
 /** Lo único por lo que una fila fallida no espera nada (cola real del servidor, 2026-11-04). */
 const ARCHIVADO = "Thread is archived";
 const RESERVADO = "Fable";
-/** Con `spendUntil` abierto, el hueco con que una Ultra corre también Opus (`opusOverflowRoom`, su valor por defecto). */
-const HUECO_GASTO = 15;
 
 /** «claude-opus-5-6», «opus», «opus[1m]» → «Opus»; sin nombre conocido, el modelo que guarda el reparto. */
 export function familia(model) {
@@ -74,10 +72,12 @@ export function puedeCorrer(cuenta, modelo, health = {}) {
   if (modelo === RESERVADO || modelo === "Haiku") return true;
   if (cuenta.plan === "team" || exacto(ventana(cuenta, RESERVADO)) >= 100) return true;
   // Hasta la fecha de `spendUntil` (Aitor, 2026-12-22), también una Ultra con
-  // hueco y sin una marca de límite, que el plugin sí respeta ahí.
+  // hueco y sin una marca de límite, que el plugin sí respeta ahí. El umbral
+  // es el del ajuste; `huecoOpus` va a una décima: a 0,05 puntos del corte
+  // puede contar como libre una que no lo es.
   return (
     health.gasto?.activo === true &&
-    (cuenta.huecoOpus ?? 0) >= HUECO_GASTO &&
+    (cuenta.huecoOpus ?? 0) >= health.gasto.umbral &&
     health.limites?.some((l) => l.cuenta === cuenta.nombre && (l.modelo === "todos" || l.modelo.toLowerCase() === modelo.toLowerCase())) !== true
   );
 }

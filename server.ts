@@ -5204,6 +5204,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       !(await applyAccount(projectId, accountOrDefault(decision.account), from, {
         keepPin: otherModel(model),
         stillValid: () =>
+          current.autoSwitch &&
           standing() &&
           (activity.get(projectId) ?? 0) === seen &&
           (turnEnds.get(projectId) ?? 0) === ended &&
@@ -6702,8 +6703,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         const mayBeHeld =
           current.autoSwitch &&
           model !== null &&
-          [...measuredAccounts(model), ...accounts].some((a) =>
-            heldOff(a.name, model, thread.projectId),
+          // Or fail on one a mark or its read keeps it from (GASTO-R3-001).
+          [...measuredAccounts(model), ...accounts].some(
+            (a) => heldOff(a.name, model, thread.projectId) || teamOut(a.name, model, thread.projectId),
           );
         if (waited < SEAT_READ_WAITS || mayBeHeld) {
           seatReadWaits.set(thread.id, waited + 1);
@@ -8137,13 +8139,15 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       );
       return;
     }
-    // Moved by something else while the sessions were shared: the wait
-    // stays as it is, and fires on its own.
+    // Moved by something else while the sessions were shared, or the
+    // automatic choice switched off (GASTO-R3-004): the wait stays as it is,
+    // and fires on its own.
+    const standing = stands(to, model, projectId);
     if (
       !(await applyAccount(projectId, accountOrDefault(to), from, {
         forThread: threadId,
         keepPin: otherModel(model),
-        stillValid: stands(to, model, projectId),
+        stillValid: () => current.autoSwitch && standing(),
       }))
     )
       return;
@@ -8545,7 +8549,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       esperandoTeam: await esperandoTeam(),
       sinSesion: sessionMarks(),
       limites: limitMarks(),
-      ...(spendDate === null ? {} : { gasto: { until: spendDate, open: spendOpen(now) } }),
+      ...(spendDate === null ? {} : { gasto: { until: spendDate, open: spendOpen(now), room: current.opusOverflowRoom } }),
       rechazos: [...refusedAt]
         .filter(([name]) => refusing(name))
         .map(([account, at]) => ({ account, http: refusedHttp.get(account) ?? null, until: at + REFUSAL_MS })),
@@ -8650,6 +8654,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             "Read only: whether spendUntil is open, and the accounts an Opus turn would choose now, best first, with it closed and open",
           options: { json: JSON_OPTION },
           async run({ options }) {
+            // Emptied by a change of the accounts' settings, as in health (GASTO-R3-006).
+            if (accounts.length === 0) await discover();
             const out = spendPreview();
             return {
               exitCode: 0,

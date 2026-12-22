@@ -29,7 +29,12 @@ muerto  Ultra agotada sin alternativa
 muerto  Fable espera a la marcada
 muerto  cola sin Team sin leer marcadas
 muerto  rescate: se mira otra vez
+muerto  rescate: cambio automático apagado
 muerto  espera adelantada: se mira otra vez
+muerto  espera adelantada: cambio automático apagado
+muerto  cuenta del proyecto ilegible
+muerto  Team a medias y vieja
+muerto  vista previa tras cambiar las cuentas
 muerto  umbral 100 en health
 muerto  Team sin leer en la vista previa
 muerto  grupos de la vista previa
@@ -48,4 +53,4 @@ muerto  spend no llega a decidePlacement
 muerto  spend no llega a reserveWait
 muerto  spend no llega a placedOn
 muerto  spend no llega a decideAhead
-49 de 49 muertos
+54 de 54 muertos

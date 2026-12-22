@@ -1141,6 +1141,8 @@ export function unreadTeamSeats(
         weekly: known(read?.weekly),
         models: read?.models ?? {},
         team: true as const,
+        // An old read gives no rate (GASTO-007, GASTO-R3-003).
+        ...(read?.stale === true ? { stale: true } : {}),
       };
     });
 }

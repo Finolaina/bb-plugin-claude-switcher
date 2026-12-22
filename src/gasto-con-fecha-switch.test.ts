@@ -192,6 +192,30 @@ describe("a wait past the date finds the Ultra reserved again (GASTO-003)", () =
   });
 });
 
+describe("a Team seat read in part", () => {
+  it("an old read gives it no rate: a fresh one goes first (GASTO-R3-003)", () => {
+    const part = (name: string, weekly: number, hours: number, more: Partial<AccountUsage> = {}): AccountUsage => ({
+      ...team(name, 0, weekly),
+      weekly: win(weekly, hours),
+      session: { usedPercent: 0, resetsAt: null, missing: true },
+      // As a read with a window missing comes: locked for want of knowing.
+      unknown: true,
+      blocked: true,
+      ...more,
+    });
+    const to = (more: Partial<AccountUsage>) =>
+      decidePlacement(
+        place({
+          currentAccount: "out",
+          accounts: [team("out", 100, 50), part("soon", 0, 50, more), part("late", 50, 150)],
+          unreadTeams: ["soon", "late"],
+        }),
+      );
+    expect(to({})).toMatchObject({ kind: "move", account: "soon" });
+    expect(to({ stale: true })).toMatchObject({ kind: "move", account: "late" });
+  });
+});
+
 describe("the rescue of a thread left in error", () => {
   it("with the date open a marked Ultra is no target; closed, marks count for nothing there, as before", () => {
     const rescue = (accounts: AccountUsage[], marked: string, spend?: PlacementInput["spend"]) =>

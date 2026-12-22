@@ -79,7 +79,7 @@ export interface HealthReport {
    * and Sonnet spend the Max and Ultra accounts too; `activo` false once it
    * is past, or with opusOverflowRoom at 100. Null with no date set.
    */
-  gasto: { hasta: string; activo: boolean } | null;
+  gasto: { hasta: string; activo: boolean; umbral: number } | null;
   /**
    * The accounts set aside by a refusal, while it stands (0.2.54, Aitor
    * 2026-11-13): no turn is placed there until `hasta`, or until lifted
@@ -265,7 +265,7 @@ export function healthReport(input: {
   /** See HealthReport.limites; `scope` "" for every model, else the model's name in lower case; `until` in ms. */
   limites?: ReadonlyArray<{ account: string; scope: string; until: number }>;
   /** See HealthReport.gasto; `until` in ms. */
-  gasto?: { until: number; open: boolean };
+  gasto?: { until: number; open: boolean; room: number };
   /** See HealthReport.rechazos; `until` in ms. */
   rechazos?: ReadonlyArray<{ account: string; http: number | null; until: number }>;
   /** See HealthReport.red; times in ms. */
@@ -297,7 +297,7 @@ export function healthReport(input: {
     gasto:
       input.gasto === undefined
         ? null
-        : { hasta: isoInZone(input.gasto.until), activo: input.gasto.open },
+        : { hasta: isoInZone(input.gasto.until), activo: input.gasto.open, umbral: input.gasto.room },
     rechazos: (input.rechazos ?? []).map((r) => ({
       cuenta: r.account,
       http: r.http,

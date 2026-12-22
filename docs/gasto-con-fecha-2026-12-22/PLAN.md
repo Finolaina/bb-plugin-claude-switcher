@@ -97,6 +97,7 @@ Team con plaza, o se queda si ninguna puede y hay hueco. No se corta ningún tur
 - `reservedFor` juzga la fecha a la hora de envío sin prueba que lo distinga: solo se nota si se adelanta la fecha con
   una espera ya puesta.
 - La garantía de no arrancar en una cuenta marcada vale para Opus y Sonnet con otro modelo de reserva (producción: Fable).
+  Con Opus de reserva, lo que se aparta es Fable, y los cambios de la cola y de `teamOut` le alcanzan a él (GASTO-R3-002).
 
 ## Pruebas
 

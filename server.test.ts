@@ -22406,8 +22406,9 @@ describe("reparto por hueco 2026-11-07", () => {
         ],
       ],
     ] as const)
-      for (const ends of [false, true])
-        it(`${what}: the target is looked at again once the sessions are shared, \`spendUntil\` ${ends ? "ended" : "open"} (GASTO-018)`, async () => {
+      for (const meanwhile of ["nothing", "the date passes", "the automatic choice goes off"])
+        it(`${what}: the target is looked at again once the sessions are shared: ${meanwhile} (GASTO-018, GASTO-R3-004)`, async () => {
+          const ends = meanwhile !== "nothing";
           const order: string[] = [];
           let release!: () => void;
           const held = new Promise<void>((resolve) => (release = resolve));
@@ -22432,13 +22433,41 @@ describe("reparto por hueco 2026-11-07", () => {
           );
           const run = h.harness.behavior.runService("usage-refresh");
           await vi.waitFor(() => expect(order).toEqual(["link"]));
-          if (ends) at(6 * MINUTE);
+          if (meanwhile === "the date passes") at(6 * MINUTE);
+          if (meanwhile === "the automatic choice goes off") await h.harness.behavior.setSettings({ autoSwitch: false });
           release();
           await vi.waitFor(() => expect(ends ? log(h).includes("not moved to spare") : h.envSet.length > 0).toBe(true));
           run.controller.abort();
           await run.done;
           expect(h.envSet.filter((e) => e.projectId === "proj-1").map((e) => e.note)).toEqual(ends ? [] : [ownNote("spare")]);
         });
+
+    it("its project's account unreadable, an Opus turn never goes while an account it could be on is marked (GASTO-R3-001)", async () => {
+      const failEnvRead: string[] = [];
+      const { h } = await start(ON, { presetEnv: {}, failEnvRead }, { spare: () => payload(5, 2, 0) });
+      await markMain(h);
+      failEnvRead.push("proj-1");
+      for (let i = 0; i < MAX_START_WAITS + 6; i++)
+        expect(
+          await h.harness.registrations.hooks["message.dispatch"]!(
+            makeMessageDispatchHookContext({
+              thread: thread({ id: "a", projectId: "proj-1" }),
+              requestedExecution: { providerId: "claude-code", model: OPUS },
+              attempt: "start-turn",
+              ...(i === 0 ? {} : { queuedMessages: [{ id: "queued_1" }] as never }),
+            }),
+          ),
+        ).toMatchObject({ action: "wait" });
+    });
+
+    it("`spend` looks for the accounts again when their settings changed (GASTO-R3-006)", async () => {
+      const { h } = await start();
+      const names = async () =>
+        JSON.parse((await h.harness.behavior.runCli(["spend", "--json"])).stdout).encendido.map((a: { cuenta: string }) => a.cuenta);
+      expect(await names()).toContain("main");
+      await h.harness.behavior.setSettings({ defaultAccountName: "otra" });
+      expect(await names()).not.toContain("main");
+    });
 
     it("a Fable wait set while `spendUntil` ends keeps its account and its send time (GASTO-R1-002)", async () => {
       let session = 20;
