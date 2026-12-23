@@ -415,6 +415,8 @@ interface HostOptions {
   environments?: Record<string, { path: string | null; status?: string; id?: string; hostId?: string }[]>;
   /** What hosts.list answers (the machines bb knows). */
   hosts?: { id: string; name: string }[];
+  /** Each host's home, as hosts.directory without a path answers; a host missing here fails the read. */
+  homes?: Record<string, string>;
 }
 
 /** A machineEnvironment read held by a test: `reached` once the read waits on it, `release` to let it answer. */
@@ -446,6 +448,8 @@ async function host(
   const envDeleted: EnvCall[] = [];
   /** Every machineEnvironment read, by project. */
   const envReads: string[] = [];
+  /** Every hosts.directory read, by host. */
+  const homeReads: string[] = [];
   const env = new Map<string, EnvVar[]>(
     Object.entries(options.presetEnv ?? {}),
   );
@@ -687,6 +691,12 @@ async function host(
       },
       hosts: {
         list: async () => options.hosts ?? [],
+        directory: async ({ hostId }: { hostId: string }) => {
+          homeReads.push(hostId);
+          const home = options.homes?.[hostId];
+          if (home === undefined) throw new Error(`HTTP 503: host ${hostId} is offline`);
+          return { directory: home, parent: null, entries: [], roots: ["/"] };
+        },
       },
       environments: {
         list: async ({ projectId }: { projectId: string }) =>
@@ -829,6 +839,7 @@ async function host(
     envSet,
     envDeleted,
     envReads,
+    homeReads,
     retries,
     sent,
     deleted,
@@ -26161,5 +26172,89 @@ describe("a turn the network refused, not its account (2026-11-13)", () => {
     await newProject(h);
     expect(h.envSet.map((e) => e.projectId)).toContain("proj-3");
     expect(messages(h, "info")).not.toContainEqual(expect.stringContaining("after its refusal"));
+  });
+});
+
+describe("CLAUDE_CONFIG_DIR on each machine", () => {
+  const messages = (h: Awaited<ReturnType<typeof host>>, level: string) =>
+    h.harness.logEntries.filter((e) => e.level === level).map((e) => e.message);
+  const pinned = (name: string) => ({
+    "proj-1": [{ name: ENV_VAR, note: ownNote(name), secret: true, value: null }],
+  });
+  const resolve = (
+    h: Awaited<ReturnType<typeof host>>,
+    context: { threadId: string | null; projectId: string | null; hostId: string },
+  ) => {
+    const resolver = h.harness.registrations.providerEnvResolvers.get("claude-code");
+    if (resolver === undefined) throw new Error("no claude-code env resolver");
+    return resolver(context);
+  };
+
+  it("gives a pinned project the account's directory under the host's home, read once per host", async () => {
+    const h = await host(ALL_FREE, {
+      presetEnv: pinned("spare"),
+      homes: { "host-linux": "/home/someone/", "host-mac": HOME },
+    });
+    dispose = () => h.harness.dispose();
+    const on = { threadId: "thr-1", projectId: "proj-1" };
+    expect(await resolve(h, { ...on, hostId: "host-linux" })).toEqual([
+      {
+        name: ENV_VAR,
+        value: "/home/someone/.claude-accounts/spare",
+        reason: "Claude Switcher: account spare under this machine's home",
+        recordValue: true,
+      },
+    ]);
+    expect(await resolve(h, { ...on, hostId: "host-mac" })).toMatchObject([
+      { value: `${ACCOUNTS}/spare` },
+    ]);
+    await resolve(h, { ...on, hostId: "host-linux" });
+    expect(h.homeReads).toEqual(["host-linux", "host-mac"]);
+  });
+
+  it("contributes nothing for the default account, a variable set by hand or a host-scoped request", async () => {
+    const h = await host(ALL_FREE, {
+      presetEnv: {
+        "proj-2": [{ name: ENV_VAR, note: "set by hand", secret: true, value: null }],
+      },
+      homes: { "host-linux": "/home/someone" },
+    });
+    dispose = () => h.harness.dispose();
+    const linux = { hostId: "host-linux" };
+    expect(await resolve(h, { threadId: "thr-1", projectId: "proj-1", ...linux })).toEqual([]);
+    expect(await resolve(h, { threadId: "thr-2", projectId: "proj-2", ...linux })).toEqual([]);
+    expect(await resolve(h, { threadId: null, projectId: null, ...linux })).toEqual([]);
+    expect(h.homeReads).toEqual([]);
+  });
+
+  it("contributes nothing and says so when the host's home cannot be read, and asks again next time", async () => {
+    const homes: Record<string, string> = {};
+    const h = await host(ALL_FREE, { presetEnv: pinned("spare"), homes });
+    dispose = () => h.harness.dispose();
+    const on = { threadId: "thr-1", projectId: "proj-1", hostId: "host-linux" };
+    expect(await resolve(h, on)).toEqual([]);
+    expect(messages(h, "warn")).toContainEqual(
+      expect.stringContaining("not set for host host-linux: its home directory could not be read (HTTP 503"),
+    );
+    homes["host-linux"] = "/home/someone";
+    expect(await resolve(h, on)).toMatchObject([
+      { value: "/home/someone/.claude-accounts/spare" },
+    ]);
+  });
+
+  it("contributes nothing for an accounts directory outside this machine's home", async () => {
+    const h = await host(ALL_FREE, {
+      presetEnv: pinned("spare"),
+      homes: { "host-linux": "/home/someone" },
+    });
+    dispose = () => h.harness.dispose();
+    // The accounts found under ACCOUNTS, now outside the plugin machine's home.
+    h.pluginDeps.accountsIo.home = "/Users/other";
+    expect(
+      await resolve(h, { threadId: "thr-1", projectId: "proj-1", hostId: "host-linux" }),
+    ).toEqual([]);
+    expect(messages(h, "warn")).toContainEqual(
+      expect.stringContaining(`${ACCOUNTS}/spare is not under this machine's home (/Users/other)`),
+    );
   });
 });
