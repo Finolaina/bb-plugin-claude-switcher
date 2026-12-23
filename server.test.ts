@@ -933,6 +933,7 @@ describe("claude accounts plugin", () => {
       "seatsFollowLoad",
       "seatsMax",
       "seatsTeam",
+      "spendUntil",
       "stuckMoveMinutes",
       "switchAheadOtherPercent",
       "switchAheadPercent",
@@ -22178,6 +22179,553 @@ describe("reparto por hueco 2026-11-07", () => {
       expect((await dispatch(h, "b", "proj-1", FABLE_ID)).action).toBe("wait");
       expect(await where(h)).toBe("main");
       expect(h.envSet).toEqual([]);
+    });
+  });
+
+  // Aitor 2026-12-22: «tenemos que gastar en tres días mucho … sobre todo en
+  // las cuentas Ultra». main is an Ultra at room 46 that resets in 72 h (0.64
+  // points an hour); work a Team seat with 40 left (0.32), spare another out
+  // of session.
+  describe("spendUntil: Opus spends the Ultras too until a date (0.2.57)", () => {
+    const MINUTE = 60_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const ON = { spendUntil: iso(NOW + 74 * HOUR) };
+    const start = async (
+      settings: Record<string, unknown> = ON,
+      more: Partial<NonNullable<Parameters<typeof host>[1]>> = {},
+      usage: { main?: () => Payload; spare?: () => Payload; work?: () => Payload | null } = {},
+      teams = ["spare", "work"],
+    ) => {
+      let clock = NOW;
+      const h = await host(
+        {
+          main: () => Response.json((usage.main ?? (() => payload(5, 10, 12)))()),
+          spare: () => Response.json((usage.spare ?? (() => payload(100, 2, 0)))()),
+          // null: its usage does not answer.
+          work: () => {
+            const read = (usage.work ?? (() => payload(0, 60, 0)))();
+            return read === null ? new Response("down", { status: 503 }) : Response.json(read);
+          },
+        },
+        {
+          clock: () => clock,
+          settings: { preferredModel: "Fable", seatsTeam: 5, seatsMax: 4, opusOverflowRoom: 15, ...settings },
+          presetEnv: { "proj-1": on("spare"), "proj-2": on("spare"), "proj-3": on("work") },
+          // markMain's, so that its failure is judged for its own project.
+          threads: { m: { projectId: "proj-2" } },
+          ...more,
+        },
+      );
+      dispose = () => h.harness.dispose();
+      teamLogin(h, ...teams);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      return { h, at: (ms: number) => (clock = NOW + ms) };
+    };
+    const log = (h: Awaited<ReturnType<typeof host>>) => JSON.stringify(h.harness.logEntries);
+    /** A turn in Opus of proj-2 runs on main and gets a 429 there: main is marked for two hours, its read as good as before. */
+    const markMain = async (h: Awaited<ReturnType<typeof host>>) => {
+      expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(h, "proj-2")).toBe("main");
+      await active(h, "m", "proj-2");
+      await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+      expect(JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout).limites).toEqual([
+        expect.objectContaining({ cuenta: "main" }),
+      ]);
+    };
+
+    it("an Opus turn off a Team seat out of session goes to the Ultra that loses the most; off, to the Team seat", async () => {
+      const open = await start();
+      expect(await dispatch(open.h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(open.h)).toBe("main");
+      open.h.harness.dispose();
+      const { h } = await start({});
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(h)).toBe("work");
+    });
+
+    it("cut: open 1 ms before the date, closed at it, with nothing done by hand", async () => {
+      for (const [ms, account] of [[-1, "main"], [0, "work"]] as const) {
+        const { h, at } = await start({ spendUntil: iso(NOW + MINUTE) });
+        at(MINUTE + ms);
+        expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+        expect(await where(h)).toBe(account);
+        h.harness.dispose();
+      }
+    });
+
+    it("a text that is no date with its zone is off, and the log says so; set by hand later, it opens", async () => {
+      for (const spendUntil of ["mañana", "2026-12-25", "2030-12-25T12:00:00"]) {
+        const { h } = await start({ spendUntil });
+        expect(log(h)).toContain("is not a date with its time zone");
+        expect((await h.harness.behavior.runCli(["spend"])).stdout).toContain(`gasto: apagado, fecha no válida: ${spendUntil}\n`);
+        expect(JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout).gasto).toBeNull();
+        expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+        expect(await where(h)).toBe("work");
+        h.harness.dispose();
+      }
+      const { h } = await start({});
+      expect(log(h)).not.toContain("is not a date with its time zone");
+      await h.harness.behavior.setSettings(ON);
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(h)).toBe("main");
+    });
+
+    it("a turn held past maximumWaitHours does not take an Ultra without room when a Team seat has freed (GASTO-001)", async () => {
+      const { h, at } = await start({ ...ON, seatsTeam: 1, maximumWaitHours: 1 }, {}, { main: () => payload(5, 85, 90) });
+      expect((await dispatch(h, "o3", "proj-3", OPUS)).action).toBe("proceed");
+      await active(h, "o3", "proj-3");
+      expect((await dispatch(h, "b", "proj-1", OPUS)).action).toBe("wait");
+      at(61 * MINUTE);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      await h.harness.behavior.emitThreadEvent("thread.idle", { thread: thread({ id: "o3", projectId: "proj-3" }) });
+      expect(await dispatch(h, "b", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(h)).toBe("work");
+    });
+
+    it("ahead of the limit, never to an Ultra a 429 marks, whatever its read (GASTO-002)", async () => {
+      let spare = payload(100, 2, 0);
+      const { h, at } = await start({ ...ON, switchAheadOtherPercent: 95 }, {}, { spare: () => spare });
+      await markMain(h);
+      spare = payload(96, 2, 0);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      await active(h, "a");
+      at(5 * MINUTE);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      await h.harness.behavior.emitThreadEvent("thread.idle", { thread: thread({ id: "a", projectId: "proj-1" }), lastAssistantText: null });
+      expect(await where(h)).toBe("work");
+    });
+
+    it("with every Team seat full, a turn does not queue on an Ultra a 429 marks (GASTO-008)", async () => {
+      const { h } = await start({ ...ON, seatsTeam: 1 });
+      await markMain(h);
+      expect((await dispatch(h, "o3", "proj-3", OPUS)).action).toBe("proceed");
+      await active(h, "o3", "proj-3");
+      const asked = await dispatch(h, "b", "proj-1", OPUS);
+      expect(asked.action).toBe("wait");
+      expect(asked.reason).toContain("work");
+      expect(asked.reason).not.toContain("main");
+    });
+
+    it("on an Ultra a 429 marks, with no other account able, a turn waits and does not start there to fail (GASTO-014)", async () => {
+      for (const settings of [ON, {}]) {
+        const { h } = await start({ ...settings }, { presetEnv: { "proj-2": on("spare") } }, { work: () => payload(100, 60, 0) });
+        await markMain(h);
+        // proj-3 is on main too.
+        const asked = await dispatch(h, "n", "proj-3", OPUS);
+        expect(asked.action).toBe("wait");
+        expect(asked.reason).toContain("the project is on main");
+        h.harness.dispose();
+      }
+    });
+
+    it("`spend` counts a Team seat known by its login only, as the placement does (GASTO-019)", async () => {
+      const { h } = await start({}, {}, { work: () => null });
+      const out = JSON.parse((await h.harness.behavior.runCli(["spend", "--json"])).stdout);
+      expect(out.apagado).toEqual(["work"]);
+      expect(out.encendido.map((a: { cuenta: string }) => a.cuenta)).toEqual(["main", "work"]);
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      expect(await where(h)).toBe("work");
+    });
+
+    it("`spend` keeps the placement's groups: a Team seat read before one known by its login, however full its session (GASTO-R1-006)", async () => {
+      const { h } = await start({}, {}, { spare: () => payload(80, 2, 0), work: () => null });
+      const out = JSON.parse((await h.harness.behavior.runCli(["spend", "--json"])).stdout);
+      expect(out.apagado).toEqual(["spare", "work"]);
+      expect(out.encendido.map((a: { cuenta: string }) => a.cuenta)).toEqual(["main", "spare", "work"]);
+    });
+
+    it("on a Team seat never read a 429 marks, with no other account able, a turn waits too (GASTO-R1-001)", async () => {
+      for (const settings of [ON, {}]) {
+        const { h } = await start(
+          settings,
+          { presetEnv: { "proj-1": on("work"), "proj-2": on("work") } },
+          { main: () => payload(5, 100, 100), work: () => null },
+        );
+        expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
+        await active(h, "m", "proj-2");
+        await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+        const asked = await dispatch(h, "n", "proj-1", OPUS);
+        expect(asked.action).toBe("wait");
+        expect(asked.reason).toContain("the project is on work");
+        h.harness.dispose();
+      }
+    });
+
+    it("an Opus turn does not start on an Ultra out of its session with no other able: it waits (review R2-2)", async () => {
+      const { h } = await start(ON, { presetEnv: {} }, { main: () => payload(100, 10, 12), work: () => payload(100, 60, 0) });
+      const asked = await dispatch(h, "a", "proj-1", OPUS);
+      expect(asked.action).toBe("wait");
+      expect(h.envSet).toEqual([]);
+    });
+
+    it("a Fable turn on an Ultra out of Fable waits for the marked one that reads able, as before the date existed (review R2-1)", async () => {
+      const { h } = await start(
+        {},
+        { presetEnv: { "proj-2": on("spare") } },
+        { main: () => payload(5, 50, 100), spare: () => payload(5, 10, 12), work: () => payload(5, 100, 100) },
+        ["work"],
+      );
+      expect(await dispatch(h, "m", "proj-2", FABLE_ID)).toEqual({ action: "proceed" });
+      await active(h, "m", "proj-2");
+      await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+      expect(await dispatch(h, "a", "proj-1", FABLE_ID)).toMatchObject({ action: "wait", reason: expect.stringContaining("spare") });
+    });
+
+    it("a turn does not queue on a Team seat known by its login only that a 429 marks (GASTO-008)", async () => {
+      const { h } = await start(
+        ON,
+        { presetEnv: { "proj-1": on("spare"), "proj-2": on("work") } },
+        { main: () => payload(5, 100, 100), work: () => null },
+      );
+      expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
+      await active(h, "m", "proj-2");
+      await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+      const asked = await dispatch(h, "a", "proj-1", OPUS);
+      expect(asked.action).toBe("wait");
+      expect(asked.reason).toContain("the project is on spare");
+    });
+
+    // The refresh's own moves: the rescue of a project on an account out, and
+    // the wait of a retry moved up. main and spare are Ultras; main is out.
+    for (const [what, listed, queued] of [
+      ["the rescue", undefined, []],
+      [
+        "a wait moved up",
+        [] as string[],
+        [
+          {
+            id: "r1",
+            threadId: "thread-1",
+            payload: { kind: "retry", attempt: 2, reason: "Waiting for Opus on main", retryOfTurnRequestId: "creq_r1" },
+            sendAt: NOW + 2 * HOUR,
+            waitingOn: { kind: "time" },
+            createdAt: NOW - 60_000,
+            model: OPUS,
+          } as QueuedRow,
+        ],
+      ],
+    ] as const)
+      for (const meanwhile of ["nothing", "the date passes", "the automatic choice goes off", "its last seat goes"])
+        it(`${what}: the target is looked at again once the sessions are shared: ${meanwhile} (GASTO-018, GASTO-R3-004, GASTO-R4-003)`, async () => {
+          const ends = meanwhile !== "nothing";
+          const order: string[] = [];
+          let release!: () => void;
+          const held = new Promise<void>((resolve) => (release = resolve));
+          const { h, at } = await start(
+            { spendUntil: iso(NOW + 6 * MINUTE), seatsMax: 1, seatsFollowLoad: false },
+            {
+              sessionsIo: oneSessionIo(order, () => held),
+              environments: SITE,
+              presetEnv: { "proj-2": on("spare") },
+              kvPreset: { "project-models": { "proj-1": "Opus" } },
+              ...(listed === undefined ? {} : { listed: [...listed] }),
+              queued: [...queued],
+              threads: { "thread-1": { status: queued.length > 0 ? "error" : "idle" } },
+              threadEvents: {
+                "thread-1": [
+                  { id: "evt_creq_r1", scope: { kind: "thread" }, threadId: "thread-1", seq: 1, createdAt: NOW - HOUR, type: "client/turn/requested", data: { requestId: "creq_r1", execution: { model: OPUS } } },
+                ],
+              },
+            },
+            { main: () => payload(100, 10, 12), spare: () => payload(5, 10, 12), work: () => payload(100, 60, 0) },
+            ["work"],
+          );
+          const run = h.harness.behavior.runService("usage-refresh");
+          await vi.waitFor(() => expect(order).toEqual(["link"]));
+          if (meanwhile === "the date passes") at(6 * MINUTE);
+          if (meanwhile === "the automatic choice goes off") await h.harness.behavior.setSettings({ autoSwitch: false });
+          if (meanwhile === "its last seat goes") {
+            expect(await dispatch(h, "o", "proj-2", OPUS)).toEqual({ action: "proceed" });
+            const { cuentas } = JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout);
+            expect(cuentas.find((c: { nombre: string }) => c.nombre === "spare").plazas).toMatchObject({ usadas: 1, total: 1 });
+          }
+          release();
+          await vi.waitFor(() => expect(ends ? log(h).includes("not moved to spare") : h.envSet.length > 0).toBe(true));
+          run.controller.abort();
+          await run.done;
+          expect(h.envSet.filter((e) => e.projectId === "proj-1").map((e) => e.note)).toEqual(ends ? [] : [ownNote("spare")]);
+        });
+
+    it("its project's account unreadable, an Opus turn never goes while an account it could be on is marked (GASTO-R3-001)", async () => {
+      const failEnvRead: string[] = [];
+      const { h } = await start(ON, { presetEnv: {}, failEnvRead }, { spare: () => payload(5, 2, 0) });
+      await markMain(h);
+      failEnvRead.push("proj-1");
+      for (let i = 0; i < MAX_START_WAITS + 6; i++)
+        expect(
+          await h.harness.registrations.hooks["message.dispatch"]!(
+            makeMessageDispatchHookContext({
+              thread: thread({ id: "a", projectId: "proj-1" }),
+              requestedExecution: { providerId: "claude-code", model: OPUS },
+              attempt: "start-turn",
+              ...(i === 0 ? {} : { queuedMessages: [{ id: "queued_1" }] as never }),
+            }),
+          ),
+        ).toMatchObject({ action: "wait" });
+    });
+
+    it("`spend` looks for the accounts again when their settings changed (GASTO-R3-006)", async () => {
+      const { h } = await start();
+      const names = async () =>
+        JSON.parse((await h.harness.behavior.runCli(["spend", "--json"])).stdout).encendido.map((a: { cuenta: string }) => a.cuenta);
+      expect(await names()).toContain("main");
+      await h.harness.behavior.setSettings({ defaultAccountName: "otra" });
+      expect(await names()).not.toContain("main");
+    });
+
+    it("a Fable wait set while `spendUntil` ends keeps its account and its send time (GASTO-R1-002)", async () => {
+      let session = 20;
+      const order: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const { h, at } = await start(
+        { spendUntil: iso(NOW + 6 * MINUTE) },
+        { sessionsIo: oneSessionIo(order, () => held), environments: SITE, presetEnv: {} },
+        { main: () => payload(session, 10, 12), spare: () => payload(session, 10, 12), work: () => payload(100, 60, 100) },
+        ["work"],
+      );
+      expect(await dispatch(h, "thread-1", "proj-1", FABLE_ID)).toEqual({ action: "proceed" });
+      await active(h, "thread-1");
+      session = 100;
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      const failed = h.harness.behavior.emitThreadEvent(
+        "turn.failed",
+        failure({
+          rateLimits: { ...failure().rateLimits!, windows: [{ providerKey: "primary", label: "Current session", status: "blocked", resetsAtMs: NOW + 5 * HOUR }] },
+        }),
+      );
+      await vi.waitFor(() => expect(order).toEqual(["link"]));
+      at(6 * MINUTE);
+      release();
+      await failed;
+      expect(await where(h)).toBe("spare");
+      expect(h.retries.at(-1)).toMatchObject({ threadId: "thread-1", reason: expect.stringContaining("Waiting for Fable on spare"), sendAt: expect.any(Number) });
+    });
+
+    it("a Fable wait whose move is dropped, a sibling told to start meanwhile, keeps its send time (GASTO-R4-001)", async () => {
+      let fable = 12;
+      const order: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const { h } = await start(
+        ON,
+        { sessionsIo: oneSessionIo(order, () => held), environments: SITE, presetEnv: {} },
+        { main: () => payload(20, 10, fable), spare: () => payload(20, 10, fable), work: () => payload(100, 60, 100) },
+        ["work"],
+      );
+      expect(await dispatch(h, "thread-1", "proj-1", FABLE_ID)).toEqual({ action: "proceed" });
+      await active(h, "thread-1");
+      fable = 100;
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      const failed = h.harness.behavior.emitThreadEvent(
+        "turn.failed",
+        failure({
+          rateLimits: { ...failure().rateLimits!, windows: [{ providerKey: "primary", label: "Current session", status: "blocked", resetsAtMs: NOW + 5 * HOUR }] },
+        }),
+      );
+      await vi.waitFor(() => expect(order).toEqual(["link"]));
+      expect(await dispatch(h, "s", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      release();
+      await failed;
+      expect(log(h)).toContain("not moved to spare");
+      expect(h.envSet).toEqual([]);
+      const last = h.retries.at(-1)!;
+      expect(last.threadId).toBe("thread-1");
+      expect(last.sendAt).toBeGreaterThanOrEqual(NOW + 4 * HOUR);
+    });
+
+    for (const off of [false, true])
+      it(`a thread left in error: the automatic choice ${off ? "switched off" : "left on"} while the sessions are shared, ${off ? "neither moved nor retried" : "moved and retried"} (GASTO-R4-002)`, async () => {
+        const order: string[] = [];
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        const { h } = await start(
+          ON,
+          {
+            sessionsIo: oneSessionIo(order, () => held),
+            environments: SITE,
+            presetEnv: {},
+            // The project's own rescue leaves it where it is: bb lists none.
+            listed: [],
+            threads: { "thread-1": { status: "error" } },
+            threadEvents: {
+              "thread-1": [
+                { id: "evt_creq_1", scope: { kind: "thread" }, threadId: "thread-1", seq: 1, createdAt: NOW - HOUR, type: "client/turn/requested", data: { requestId: "creq_1", execution: { model: OPUS } } },
+                {
+                  seq: 2,
+                  type: "provider/error",
+                  data: {
+                    providerThreadId: "p",
+                    threadId: "thread-1",
+                    message: "Provider error",
+                    detail: "You've hit your session limit",
+                    errorInfo: { category: "rate-limit", providerCode: "rate_limit_event", httpStatusCode: 429 },
+                  },
+                },
+                { seq: 3, type: "provider/rateLimits/updated", data: { providerThreadId: "p", threadId: "thread-1", rateLimits: failure().rateLimits } },
+              ],
+            },
+          },
+          { main: () => payload(100, 10, 12), spare: () => payload(5, 10, 12), work: () => payload(100, 60, 0) },
+          ["work"],
+        );
+        const run = h.harness.behavior.runService("usage-refresh");
+        await vi.waitFor(() => expect(order).toEqual(["link"]));
+        if (off) await h.harness.behavior.setSettings({ autoSwitch: false });
+        release();
+        await vi.waitFor(() => expect(off ? log(h).includes("not moved to spare") : h.retries.length > 0).toBe(true));
+        run.controller.abort();
+        await run.done;
+        expect(h.envSet.map((e) => e.note)).toEqual(off ? [] : [ownNote("spare")]);
+        expect(h.retries).toHaveLength(off ? 0 : 1);
+      });
+
+    it("a seat given from the queue to an Opus turn the account cannot run any more goes back at once (GASTO-R4-004)", async () => {
+      const { h } = await start(
+        { ...ON, seatsMax: 1, seatsFollowLoad: false },
+        { presetEnv: {} },
+        { spare: () => payload(100, 100, 0), work: () => payload(100, 100, 0) },
+      );
+      const seat = async () =>
+        JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout).cuentas.find((c: { nombre: string }) => c.nombre === "main").plazas.usadas;
+      expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
+      await active(h, "m", "proj-2");
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toMatchObject({ action: "wait" });
+      await h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" }));
+      // The one in the queue has the seat, its account marked just after.
+      expect(await seat()).toBe(1);
+      expect(await dispatch(h, "a", "proj-1", OPUS)).toMatchObject({ action: "wait" });
+      expect(await seat()).toBe(0);
+    });
+
+    // The other moves that share the sessions first: the failure's, here.
+    // proj-1 fails on main and is to go to spare; meanwhile, the date passes
+    // or a turn of proj-2 gets a 429 on spare.
+    for (const [what, meanwhile, to, model = OPUS] of [
+      ["nothing happens", async () => {}, "spare"],
+      ["`spendUntil` ends", async (_h: unknown, at: (ms: number) => void) => at(6 * MINUTE), "main"],
+      // The date decides nothing for Fable (GASTO-R1-002).
+      ["`spendUntil` ends, a Fable turn", async (_h: unknown, at: (ms: number) => void) => at(6 * MINUTE), "spare", FABLE_ID],
+      [
+        "a 429 marks it",
+        async (h: Awaited<ReturnType<typeof host>>) =>
+          h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "m", requestId: "creq_m" })),
+        "main",
+      ],
+      [
+        "it refuses a turn",
+        async (h: Awaited<ReturnType<typeof host>>) =>
+          h.harness.behavior.emitThreadEvent(
+            "turn.failed",
+            failure({ threadId: "m", requestId: "creq_m", errorInfo: { category: "unauthorized", providerCode: null, httpStatusCode: 403 }, rateLimits: null }),
+          ),
+        "main",
+      ],
+    ] as const)
+      it(`after a failure, the target is looked at again once the sessions are shared: ${what} (GASTO-018)`, async () => {
+        const order: string[] = [];
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        // Two Ultras, open by the date only: proj-1 on main, proj-2 on spare.
+        const { h, at } = await start(
+          { spendUntil: iso(NOW + 6 * MINUTE) },
+          { sessionsIo: oneSessionIo(order, () => held), environments: SITE, presetEnv: { "proj-2": on("spare") } },
+          { main: () => payload(20, 10, 12), spare: () => payload(5, 10, 12) },
+          ["work"],
+        );
+        expect(await dispatch(h, "m", "proj-2", OPUS)).toEqual({ action: "proceed" });
+        expect(await where(h, "proj-2")).toBe("spare");
+        await active(h, "m", "proj-2");
+        expect(await dispatch(h, "thread-1", "proj-1", model)).toEqual({ action: "proceed" });
+        await active(h, "thread-1");
+        const failed = h.harness.behavior.emitThreadEvent("turn.failed", failure());
+        await vi.waitFor(() => expect(order).toEqual(["link"]));
+        await meanwhile(h, at);
+        release();
+        await failed;
+        expect(await where(h)).toBe(to);
+        expect(h.retries.some((r) => r.threadId === "thread-1")).toBe(true);
+      });
+
+    it("ahead of the limit, the last seat of the target taken, or the automatic choice switched off, while the sessions are shared: nothing is written (GASTO-017, GASTO-R1-003)", async () => {
+      for (const what of ["nothing", "seat", "off"]) {
+        const order: string[] = [];
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        const { h, at } = await start(
+          { ...ON, switchAheadOtherPercent: 95, seatsMax: 1 },
+          { sessionsIo: oneSessionIo(order, () => held), environments: SITE, presetEnv: { "proj-2": on("spare") } },
+          { main: () => payload(96, 10, 12), spare: () => payload(0, 10, 12) },
+          ["work"],
+        );
+        expect(await dispatch(h, "thread-1", "proj-1", OPUS)).toEqual({ action: "proceed" });
+        await active(h, "thread-1");
+        at(5 * MINUTE);
+        await h.harness.behavior.callRpc("accounts_refresh", null);
+        const ahead = h.harness.behavior.emitThreadEvent("thread.idle", { thread: thread({ id: "thread-1", projectId: "proj-1" }), lastAssistantText: null });
+        await vi.waitFor(() => expect(order).toEqual(["link"]));
+        if (what === "off") await h.harness.behavior.setSettings({ autoSwitch: false });
+        if (what === "seat") {
+          expect(await dispatch(h, "o", "proj-2", OPUS)).toEqual({ action: "proceed" });
+          expect(await where(h, "proj-2")).toBe("spare");
+        }
+        release();
+        await ahead;
+        expect(await where(h)).toBe(what === "nothing" ? "spare" : "main");
+        h.harness.dispose();
+      }
+    });
+
+    it("the target is looked at again once the sessions are shared: `spendUntil` ended meanwhile, nothing is written (GASTO-010)", async () => {
+      const order: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const { h, at } = await start(
+        { spendUntil: iso(NOW + 6 * MINUTE), switchAheadOtherPercent: 95 },
+        { sessionsIo: oneSessionIo(order, () => held), environments: SITE, presetEnv: {} },
+        // Two Ultras: main near the end of its session, spare with room.
+        { main: () => payload(96, 10, 12), spare: () => payload(0, 10, 12) },
+        ["work"],
+      );
+      expect(await dispatch(h, "thread-1", "proj-1", OPUS)).toEqual({ action: "proceed" });
+      await active(h, "thread-1");
+      at(5 * MINUTE);
+      await h.harness.behavior.callRpc("accounts_refresh", null);
+      const ahead = h.harness.behavior.emitThreadEvent("thread.idle", { thread: thread({ id: "thread-1", projectId: "proj-1" }), lastAssistantText: null });
+      await vi.waitFor(() => expect(order).toEqual(["link"]));
+      at(6 * MINUTE);
+      release();
+      await ahead;
+      expect(await where(h)).toBe("main");
+      expect(await history(h)).toEqual([]);
+    });
+
+    it("health tells the date and whether it is open; `spend` tells both orders and changes nothing", async () => {
+      const { h, at } = await start();
+      const health = async () => JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout).gasto;
+      expect(await health()).toMatchObject({ activo: true });
+      expect((await h.harness.behavior.runCli(["health"])).stdout).toMatch(/^gasto abierto hasta .*: Opus y Sonnet también en las Ultra$/m);
+      const out = JSON.parse((await h.harness.behavior.runCli(["spend", "--json"])).stdout);
+      expect(out).toMatchObject({
+        gasto: { activo: true },
+        modelo: "Opus",
+        apagado: ["work"],
+        encendido: [{ cuenta: "main", puntosPorHora: 0.64 }, { cuenta: "work", puntosPorHora: 0.32 }],
+      });
+      // opusOverflowRoom at 100 opens nothing, and health says so.
+      await h.harness.behavior.setSettings({ opusOverflowRoom: 100 });
+      expect(await health()).toMatchObject({ activo: false });
+      await h.harness.behavior.setSettings({ opusOverflowRoom: 15 });
+      expect(await health()).toMatchObject({ activo: true });
+      at(74 * HOUR);
+      expect(await health()).toMatchObject({ activo: false });
+      expect((await h.harness.behavior.runCli(["health"])).stdout).toMatch(/^gasto cerrado \(fecha puesta: /m);
+      expect(h.envSet).toEqual([]);
+      expect(h.envDeleted).toEqual([]);
+      await h.harness.behavior.setSettings({ spendUntil: "" });
+      expect(await health()).toBeNull();
+      expect((await h.harness.behavior.runCli(["spend"])).stdout).toMatch(/^gasto: apagado, sin fecha\nOpus, con el gasto apagado: /);
     });
   });
 

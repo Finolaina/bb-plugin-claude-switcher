@@ -17,11 +17,15 @@ import {
   modelWindow,
   reserving,
   RESET_TOGETHER_MS,
+  judgedAt,
+  spendingNow,
   spendsReservedWeekly,
   teamLosesWeekly,
+  teamSparesReserve,
   type AccountUsage,
   type Choice,
   type ChoiceOptions,
+  type SpendWindow,
   type UsageWindow,
 } from "./policy.js";
 
@@ -74,6 +78,8 @@ export interface SwitchInput {
   reserveShare?: number;
   /** See ChoiceOptions.opusOverflowRoom. */
   opusOverflowRoom?: number;
+  /** See ChoiceOptions.spend. */
+  spend?: SpendWindow;
   /**
    * See ChoiceOptions.noTeamTakes. `ruledOut`: the account the turn just
    * failed on, never a Team that takes it (Codex r1 medium 5); null for a
@@ -238,7 +244,7 @@ export function isCalorTick(text: string): boolean {
 
 /**
  * The usage API's name for the model a bb model id runs
- * ("claude-opus-5-5" → "Opus"), or null when the id is not a Claude model id
+ * ("claude-opus-5-6" → "Opus"), or null when the id is not a Claude model id
  * (none resolved yet): the preferred model decides then. An alias is that
  * model: `bb thread tell --model opus` keeps `opus` on its row, and read as
  * no model it ran past the reserve on the project's account (2026-11-03,
@@ -389,6 +395,7 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
     reserveSpareUpTo: input.reserveSpareUpTo,
     reserveShare: input.reserveShare,
     opusOverflowRoom: input.opusOverflowRoom,
+    spend: input.spend,
     noTeamTakes:
       teamTakes === undefined
         ? undefined
@@ -401,8 +408,11 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
   // log reports the account it failed on, not the one it sits on now. The
   // same when the account it ran on is unknown: the current account first,
   // on its measurements (code-reviewer r15).
+  // With `spendUntil` ahead an Opus or Sonnet turn left in error heeds the
+  // marks too: an Ultra just marked would else go first by its read, and the
+  // placement would move the project again (GASTO-009).
   const marked = (name: string): number | null =>
-    stuck ? null : (input.limitedUntil?.(name) ?? null);
+    stuck && !spendingNow(options) ? null : (input.limitedUntil?.(name) ?? null);
   if (stuck || failedOn === null) {
     // Not one a mark keeps out (Astra r7): its read lags the 429.
     const own = accounts.filter((a) => a.name === input.currentAccount && marked(a.name) === null);
@@ -476,11 +486,13 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
     // past, reported or measured, does not date the send before now.
     const sendBy =
       Math.max(at, input.now) + RESET_BUFFER_MS + RESET_JITTER_MS;
-    if (spendsReservedWeekly(settle(account, sendBy), options)) {
+    // The date of `spendUntil` at the very send time (GASTO-016).
+    const sent = judgedAt(options, sendTime(at, input));
+    if (spendsReservedWeekly(settle(account, sendBy), sent)) {
       reserved = true;
       continue;
     }
-    const late = afterTeams(account, options);
+    const late = afterTeams(account, sent);
     if (
       earliest === null ||
       at < earliest.at ||
@@ -502,14 +514,18 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
   ) {
     return { kind: "decline", reason: "beyond-maximum-wait" };
   }
-  const base = Math.max(earliest.at, input.now);
   const what = input.preferredModel === "" ? "" : `${input.preferredModel} on `;
   return {
     kind: "wait",
     account: earliest.account,
-    sendAt: base + RESET_BUFFER_MS + Math.floor(input.random * RESET_JITTER_MS),
+    sendAt: sendTime(earliest.at, input),
     reason: `Waiting for ${what}${earliest.account}`,
   };
+}
+
+/** When a retry waiting for an account free at `at` is sent. */
+function sendTime(at: number, input: { now: number; random: number }): number {
+  return Math.max(at, input.now) + RESET_BUFFER_MS + Math.floor(input.random * RESET_JITTER_MS);
 }
 
 /** The model a thread is told to switch to when no account can run the preferred one. */
@@ -692,6 +708,8 @@ export interface PlacementInput {
   reserveShare?: number;
   /** See ChoiceOptions.opusOverflowRoom. */
   opusOverflowRoom?: number;
+  /** See ChoiceOptions.spend. */
+  spend?: SpendWindow;
   /** See ChoiceOptions.noTeamTakes. */
   noTeamTakes?: (model: string) => boolean;
   /**
@@ -876,6 +894,7 @@ export function decidePlacement(input: PlacementInput): PlacementDecision {
     reserveSpareUpTo: input.reserveSpareUpTo,
     reserveShare: input.reserveShare,
     opusOverflowRoom: input.opusOverflowRoom,
+    spend: input.spend,
     noTeamTakes: input.noTeamTakes,
     savedForUser: input.savedForUser,
     now: input.now,
@@ -993,12 +1012,24 @@ export function decidePlacement(input: PlacementInput): PlacementDecision {
     // The reserved model with a share set (0.2.48): a Max or Ultra seat
     // first, a Team seat only with none, and not for seats for all: the
     // server then asks for one seat, which a Max or Ultra may have (B4).
+    // Before them, apart, a Team seat where that weekly is lost at the reset
+    // and Fable fits (teamSparesReserve, 2026-12-10), unless saved for the
+    // user: then it is left to the last pick, after any Max or Ultra with a
+    // seat, saved or not (chooseAccount would put it before a saved one).
     const choice = holdsForReserve(options)
       ? (pick(roomy.filter((a) => !afterTeams(a, options))) ??
         pick(destinationTeamSeats(input)) ??
         (input.seatsWantedOnly === true && wanted > 1 ? null : pick(roomy)))
       : choosingReserve(options) && options.reserveShare !== undefined
-        ? (pick(roomy.filter((a) => a.team !== true)) ??
+        ? (pick(
+            roomy.filter(
+              (a) =>
+                a.team === true &&
+                teamSparesReserve(a, options) &&
+                input.savedForUser?.(a.name) !== true,
+            ),
+          ) ??
+          pick(roomy.filter((a) => a.team !== true)) ??
           (input.seatsWantedOnly === true && wanted > 1 ? null : pick(roomy)))
         : pick(roomy);
     return choice === null
@@ -1110,6 +1141,8 @@ export function unreadTeamSeats(
         weekly: known(read?.weekly),
         models: read?.models ?? {},
         team: true as const,
+        // An old read gives no rate (GASTO-007, GASTO-R3-003).
+        ...(read?.stale === true ? { stale: true } : {}),
       };
     });
 }
@@ -1126,6 +1159,7 @@ export function reserveWait(
     reserveSpareUpTo: input.reserveSpareUpTo,
     reserveShare: input.reserveShare,
     opusOverflowRoom: input.opusOverflowRoom,
+    spend: input.spend,
     noTeamTakes: input.noTeamTakes,
     now: input.now,
   };
@@ -1150,8 +1184,10 @@ export function reserveWait(
     // As in decideSwitch: judged as the account will be when the turn is
     // sent, a Max account whose reserved window resets keeps it again.
     const sendBy = Math.max(at, input.now) + RESET_BUFFER_MS + RESET_JITTER_MS;
-    if (spendsReservedWeekly(settle(account, sendBy), options)) continue;
-    const late = afterTeams(account, options);
+    // The date of `spendUntil` as it is sent, with no jitter (reserveHold).
+    const sent = judgedAt(options, Math.max(at, input.now) + RESET_BUFFER_MS);
+    if (spendsReservedWeekly(settle(account, sendBy), sent)) continue;
+    const late = afterTeams(account, sent);
     const loses = teamLosesWeekly(account, input.now);
     if (
       earliest === null ||
@@ -1178,6 +1214,8 @@ export function reserveWait(
 export function placedOn(input: PlacementInput): string | null {
   const decision = decidePlacement(input);
   if (decision.kind === "move") return decision.account;
+  // Kept where a mark stands, it waits there (GASTO-R1-007).
+  if (markedOut(input, input.currentAccount)) return null;
   return (
     chooseAccount(
       input.accounts
@@ -1189,6 +1227,7 @@ export function placedOn(input: PlacementInput): string | null {
         reserveSpareUpTo: input.reserveSpareUpTo,
         reserveShare: input.reserveShare,
         opusOverflowRoom: input.opusOverflowRoom,
+        spend: input.spend,
         noTeamTakes: input.noTeamTakes,
       },
     )?.account ?? null
@@ -1213,6 +1252,8 @@ export interface AheadInput {
   reserveShare?: number;
   /** See ChoiceOptions.opusOverflowRoom. */
   opusOverflowRoom?: number;
+  /** See ChoiceOptions.spend. */
+  spend?: SpendWindow;
   /** See ChoiceOptions.noTeamTakes. */
   noTeamTakes?: (model: string) => boolean;
   /** Share of a window (session, weekly or the preferred model's) at which the project moves ahead of the limit. */
@@ -1267,6 +1308,7 @@ export function decideAhead(input: AheadInput): AheadDecision {
     reserveSpareUpTo: input.reserveSpareUpTo,
     reserveShare: input.reserveShare,
     opusOverflowRoom: input.opusOverflowRoom,
+    spend: input.spend,
     noTeamTakes: input.noTeamTakes,
     freeSeats: input.freeSeats,
     savedForUser: input.savedForUser,

@@ -208,9 +208,19 @@ describe("Fable and the step", () => {
     opus({ preferredModel: "Fable", ...more });
 
   it("with an Ultra with room and a seat, Fable goes to the Ultra before the Team seat in the step", () => {
+    // tA reports no Fable window: nothing to weigh, so not teamSparesReserve.
     expect(
       chooseAccount([...teams19(), ultra("u", 30, 30)], fable())?.account,
     ).toBe("u");
+  });
+
+  it("2026-12-10: the Team seat in the step goes before the Ultra once its Fable window fits (teamSparesReserve)", () => {
+    // 43 left − 0.5 × 50 of Fable = 18 ≥ 3 h 19 min / 7.5 h × 10 = 4.4.
+    const teams = teams19().map((t) =>
+      t.name === "tA" ? { ...t, models: { Fable: { usedPercent: 50, resetsAt: t.weekly.resetsAt } } } : t,
+    );
+    expect(chooseAccount([...teams, ultra("u", 30, 30)], fable())?.account).toBe("tA");
+    expect(chooseAccount([...teams, ultra("u", 30, 30)], fable({ now: undefined }))?.account).toBe("u");
   });
 
   it("with no Ultra able, Fable goes to the Team seat in the step before the other Team seats", () => {

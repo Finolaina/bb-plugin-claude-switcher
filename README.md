@@ -503,9 +503,17 @@ quarter, while its session is under 75 %: what it has left (100 − weekly),
 at 10 points a 5-hour session and times 1.5, takes at least as long as
 there is until its reset (0.2.55;
 `bb claude-switcher health` says which, with `gastaAntes` and
-`semanalPorGastar` in `--json`). A Max or Ultra account that
+`semanalPorGastar` in `--json`). A turn in the preferred model, with
+`reserveShare` set, goes to a Team seat after every Max or Ultra account
+that can run it, except the Team seat in that step whose weekly also holds
+the preferred model's whole window (at `reserveShare` points a point) and
+what Opus would spend until the reset: that one goes first, with its
+preferred-model window resetting no earlier than 2 seconds before the
+weekly and a fresh read (`teamSparesReserve`, 2026-12-10). A project placed
+there stays after the reset like any other. A Max or Ultra account that
 keeps the preferred model is
-never chosen for another model, not even as the last resort: on a Max
+never chosen for another model, not even as the last resort (except with
+`opusOverflowRoom`, and until the date of `spendUntil`: see the settings): on a Max
 account the weekly and the preferred model's window reset together, so
 what the other model spends there is the preferred model's. A wait for a
 reset only considers accounts that rule admits as the retry is sent (the
@@ -798,6 +806,7 @@ bb claude-switcher unreserve --id <x> [--json]   # end it; an id not held is no 
 bb claude-switcher unblock <account> [--json]   # take an account as back now: its refusal's veto, usage limits' marks and sessions lost go, and what waits is asked again
 bb claude-switcher use <project> <account | default>   # project id, or its name when unique
 bb claude-switcher rebalance [--apply] [--json]   # spread the projects with no thread at work over the usable Ultra accounts by their weekly (the plan; --apply moves them)
+bb claude-switcher spend [--json]         # the order of the accounts for an Opus turn, with `spendUntil` closed and open (changes nothing)
 bb claude-switcher release                # remove every CLAUDE_CONFIG_DIR this plugin set
 ```
 
@@ -821,6 +830,7 @@ named `default`; the default account's own name always works.
 | `refreshMinutes`     | `5`                  | Background usage refresh interval (never below 1).                                                                                                                                                                  |
 | `switchAheadPercent` | `0` (off)            | Threads in the preferred model (every thread when none is set): when a turn ends with the project's account at or above this share of its session, weekly or preferred-model window, move the project to an account below it. Needs `autoSwitch`.                                   |
 | `switchAheadOtherPercent` | `0` (off) | The same for a thread sent with another model than `preferredModel`, measured on that model's windows; the project moves to the best account for that model (out of the preferred model first, then Team seats). Needs `autoSwitch`. |
+| `spendUntil` | _(empty = off)_ | Until this date (ISO 8601 with its time zone, e.g. `2026-12-25T12:00:00+01:00`) an Opus or Sonnet turn also runs on a Max or Ultra account with a Team seat free, when the account's room for another model is at least `opusOverflowRoom`; and the account that would lose the most weekly soonest goes first, Team seats included. Off by itself once the date passes. `bb claude-switcher spend` shows both orders first. |
 | `claudeCommand`      | `claude`             | The Claude Code executable used to log an account in from bb: a name looked up in the `PATH` of bb's server, or a full path.                                                                                        |
 | `seatsMax`           | `4`                  | Threads at once on a Max account: a thread whose turn is about to start waits when the project's account already runs this many. 0 = no limit. See [Seats per account](#seats-per-account). |
 | `seatsTeam`          | `2`                  | The same for a Team account. |
