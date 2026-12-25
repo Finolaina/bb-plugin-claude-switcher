@@ -19,6 +19,11 @@ project uses [Semantic Versioning](https://semver.org/).
   cuenta donde arrancó, aunque el proyecto cambie después; un mensaje detrás
   de un turno que arranca no borra su cuenta; y el reintento de un proceso
   matado es uno por cadena, no uno por hilo.
+- También con `on`: «Send now» en un proyecto con una variable puesta a mano
+  no toma plaza donde el hilo estuvo antes; la cuenta de un turno oculto
+  sobrevive a una recarga; un mensaje que otro plugin retuvo hasta perder su
+  plaza se vuelve a decidir; y el descanso de una cuenta para un hilo sigue a
+  su login cuando se descubre.
 - Simulador: mide el ritmo de la sesión entre dos lecturas, como producción.
   Tabla recalculada en `docs/algoritmo-2026-12-25/SIMULADOR.md`.
 
