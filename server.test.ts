@@ -27861,6 +27861,15 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     }
   });
 
+  it("a hidden turn's failure is of the account it was told to run on, though no dispatch placed it (R4-008)", async () => {
+    const t = await start(USES, atWork());
+    expect(await t.envOf("thread-1")).toEqual(dir("work"));
+    await t.active("thread-1", "proj-1", { visibility: "hidden" });
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1", NOW + 2 * HOUR));
+    await settled();
+    expect((await t.health()).limites).toEqual([expect.objectContaining({ cuenta: "work" })]);
+  });
+
   it("a message let go that another plugin kept back is decided again once its seat is given up (R8-003)", async () => {
     const t = await start();
     expect(await t.send("thr-a")).toEqual({ action: "proceed" });

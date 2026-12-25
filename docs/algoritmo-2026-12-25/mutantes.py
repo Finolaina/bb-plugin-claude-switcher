@@ -77,7 +77,7 @@ MUTANTES = [
     ("retry sabe que la de por defecto está cerrada", V, "const out = (name: string) => same(name) || closed(name);", "const out = same;"),
     # Los de la tercera ronda (r3): nadie repone variables y el límite con cuota de sobra es de cada hilo.
     ("cuenta por hilo", V, "    return envOf(name);\n  });", "    return [];\n  });"),
-    ("el que ya salió conserva su cuenta", V, "!turnsUnderWay.has(threadId) ? undefined : kept?.account) ??", "!turnsUnderWay.has(threadId) ? undefined : undefined) ??"),
+    ("el que ya salió conserva su cuenta", V, "(over ? undefined : kept?.account) ??", "undefined ??"),
     ("la puesta fuera gana al hilo", V, "if (home?.external === true) {\n      // Also", "if (false) {\n      // Also"),
     ("la variable que llega manda", V, "      runsOn(home.account);\n      return envOf(home.account);", "      return envOf(home.account);"),
     ("y se cuenta allí", V, "      dispatchEpoch.delete(threadId);\n      const at = deps.now();\n      if (account === null)", "      const at = deps.now();\n      if (account === null)"),
