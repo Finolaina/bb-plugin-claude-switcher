@@ -1,6 +1,6 @@
 # START · claude-switcher
 
-## Estado de la 0.3.x (2026-12-25): un solo cálculo, instalado en sombra
+## Estado de la 0.3.x (2026-12-25): un solo cálculo, encendido
 
 Encargo de Aitor, 2026-12-25 (hilo thr_2a857hgswg → thr_f7xp6ksfbt). Plan, decisiones y simulación: `docs/algoritmo-2026-12-25/`.
 
@@ -8,15 +8,17 @@ Encargo de Aitor, 2026-12-25 (hilo thr_2a857hgswg → thr_f7xp6ksfbt). Plan, dec
 - [x] Revisión en marcha fino: tres rondas (Codex Astra y code-reviewer) y la verificación de sus arreglos; todo lo grave, arreglado con su prueba y su mutante. Lo que queda, en `FALLOS-CONOCIDOS.md`.
 - [x] `main` (PR #14, 0be3e2b), etiqueta `v0.3.0` e instalación en `rules` el 2026-12-25 a las 13:47 (`bb plugin list`); los ajustes de antes, iguales. Rango del plugin: `^0.3.0`.
 - [x] 0.3.1 en `main` (PR #15, 3eb64b9), etiqueta `v0.3.1` e instalada el 2026-12-25 a las 14:45. Última verificación (Codex Astra r8, tope de la marcha fino, 8 de 8): 2 high, 4 medium y 1 low; los high y 2 medium, arreglados con prueba y mutante; el resto, en `FALLOS-CONOCIDOS.md`. Contador de esperas contra la cola real: 11 y 11, sin los hilos archivados (cuenta nuestra).
-- [ ] Encender `on`: decisión de Fable (hilo thr_2a857hgswg, 2026-12-25 15:05, R-4): encender hoy ~17:00 y rediseñar después.
+- [x] Encender `on`: decisión de Fable (hilo thr_2a857hgswg, 2026-12-25 15:05, R-4): encender hoy ~17:00 y rediseñar después.
   - [x] Sus dos dudas, miradas en el código: si bb no da la lista de turnos, la reconstrucción falla antes de olvidar nada (prueba nueva); la plaza se toma siempre antes de fijar la cuenta del hilo, y si caducó, ya no hay ninguna reservada que contradecir (prueba R8-003).
   - [x] Guardia `auto_xhy7nwwd6a0` (cada 10 min, en el servidor de bb, temporal): cuadra las plazas con la cuenta real de cada proceso y vuelve a `rules` sola. Registro: `~/Desarrollo/_wt/tmp/thr_f7xp6ksfbt/guardia/guardia-balance.log` en el NUC. En sombra cuadró: 33 turnos, 0 descuadres.
   - [x] `balance on` el 2026-12-25 a las 16:57, con 3 h de sombra (128 turnos, 31 irían a otra cuenta, 0 esperas nuevas). Cuadre al momento: 31 turnos, 0 descuadres. Vuelta atrás probada: `rules` 17:03:06 y `on` 17:03:43, 0 descuadres en las dos.
   - [ ] `bb panel decision` rechazó apuntarlo (rc 3, «toca dinero»): sin apuntar; lo cubren el encargo de Aitor y la decisión de Fable. Decirlo en el cierre.
-  - [ ] 18:05: `seatsTeam` 7 si no hubo cortes de más en las Team.
+  - [x] Primera hora (16:57-18:05, registro de la guardia y `bb claude-switcher`, cuenta nuestra): 50 turnos, 0 cortes, 0 límites, 0 esperas por plaza, 0 descuadres. `seatsTeam` 7 a las 18:06; cuadre de las 18:06:20, limpio.
   - [ ] 26-dic: a cuánto llegó mariscal a las 11:00 frente a lo que proyectaban las reglas; quitar la guardia; decir si `spendUntil` y `opusOverflowRoom` pintan algo con `on`.
 - [ ] Rediseño (otra pieza, otra revisión): un único apunte por turno, escrito al arrancar y guardado, como única fuente del recuento de plazas; hoy sale de cinco sitios (`given`, `placedThreads`, `hiddenOn`, `running-seats`, la cuenta del proyecto) y L-044 se ha reabierto en cuatro rondas. Plan de una página a Fable antes de construir.
-- [ ] Sombra encendida el 2026-12-25 a las 13:49 (`bb claude-switcher shadow`). Unas horas → segunda mirada → `balance on` y `seatsTeam` 7 → vuelta atrás probada → tabla con las primeras horas reales.
+- [x] Sombra del 2026-12-25, 13:49 a 16:55 (`bb claude-switcher shadow`).
+- [ ] 0.3.2: un hilo que cambió de cuenta esperó 90 s (17:17:54-17:19:24) mirando 27 carpetas que en el servidor ya son la misma. Ahora lo ve al momento (`oneProjectsFolder`, `src/sessions.ts`). Falta publicarla e instalarla.
+- [ ] Tabla antes/después con las primeras horas reales (26-dic, tras las 11:00).
 - [ ] Más adelante, con `on` asentado: quitar las reglas de la 0.2.57 y sus ajustes (`src/policy.ts`, `src/switch.ts`).
 
 - [ ] Tras reescribir el historial sin nombres de proyectos (Aitor, 2026-11-03 ~19:15: «Sí, borrarlos del historial»): confirmar que GitHub Support purgó las vistas en caché de los commits viejos (d01559a y los de la rama de 0.2.37). Estado en `docs/plazas-2026-11-03/START-preguntas-abiertas.md`.
