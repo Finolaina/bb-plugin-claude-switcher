@@ -170,8 +170,9 @@ export function simular(
     const h = hilo(v.turno.t);
     const d = placeThread(
       [...cuentas.values()].map((c) => {
-        const a = c.sessionReads[0];
-        const ritmo = a !== undefined && now - a.at > 5 * MIN ? Math.max(0, ((c.session - a.v) * HOUR) / (now - a.at)) : null;
+        // As sessionPace in server.ts: between two reads, never what was spent since the last.
+        const [a, b] = [c.sessionReads[0], c.sessionReads.at(-1)];
+        const ritmo = a !== undefined && b !== undefined && b.at - a.at >= 5 * MIN ? Math.max(0, ((b.v - a.v) * HOUR) / (b.at - a.at)) : null;
         return { usage: c.read, threads: enCuenta(c.name), free: sinPlaza(c.name), sessionPace: ritmo };
       }),
       h.account === null ? null : { account: h.account, lastTurnAt: h.lastEnd, movedAt: h.movedAt },

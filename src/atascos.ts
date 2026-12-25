@@ -127,7 +127,7 @@ export interface Espera {
   hilo: string;
   modelo: string | null;
   minutos: number;
-  /** Who holds it: a plugin's id, or bb ("time": a retry with its hour, "queue": anything else). */
+  /** Who holds it: a plugin's id, or what bb says it waits for ("time": a retry with its hour, "interaction": an answer in its thread, "thread-busy": the turn under way); "queue" when it says nothing. */
   quien: string;
   /** What it says it waits for, when its holder said. */
   motivo?: string;
@@ -144,13 +144,20 @@ export function longWaits(
   rows: readonly (HeldRow & {
     createdAt: number;
     waitingOn?: { kind: string; pluginId?: string; reason?: string } | null;
+    sendAt?: number | null;
+    payload?: { kind: string };
   })[],
   since: ReadonlyMap<string, number>,
   now: number,
 ): Espera[] {
   const seen = new Set<string>();
   return [...rows]
-    .filter((row) => row.failureReason !== "Thread is archived")
+    .filter(
+      (row) =>
+        row.failureReason !== "Thread is archived" &&
+        // Written for a later hour by whoever sent it: it is not held up. A retry with its hour is.
+        !(row.payload?.kind !== "retry" && (row.sendAt ?? 0) > now),
+    )
     .sort((a, b) => a.createdAt - b.createdAt)
     .flatMap((row): Espera[] => {
       const held = seen.has(row.threadId) ? undefined : since.get(row.threadId);
@@ -163,7 +170,7 @@ export function longWaits(
           hilo: row.threadId,
           modelo: row.model ?? null,
           minutos,
-          quien: on?.kind === "plugin" ? (on.pluginId ?? "plugin") : on?.kind === "time" ? "time" : "queue",
+          quien: on?.kind === "plugin" ? (on.pluginId ?? "plugin") : (on?.kind ?? "queue"),
           ...(on?.reason === undefined ? {} : { motivo: on.reason }),
         },
       ];

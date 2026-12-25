@@ -12,35 +12,35 @@ nombres) con dos políticas: la de la 0.2.57, con sus funciones de verdad (`src/
 | mitad ×1 | reglas | 628 | 133 | 2.312 | 22,8 |
 |  | reglas + `spendUntil` | 653 | 25 | 492 | 0,5 |
 |  | reglas + `spendUntil`, plazas 16/7 | 688 | 52 | 434 | 0 |
-|  | **cálculo** (plazas 16/7) | **523** | **23** | **510** | **0** |
+|  | **cálculo** (plazas 16/7) | **512** | **23** | **513** | **0** |
 | mitad ×1,5 | reglas | 365 | 1.201 | 3.494 | 6.626 |
 |  | reglas + `spendUntil` | 358 | 704 | 2.027 | 2.045 |
 |  | reglas + `spendUntil`, plazas 16/7 | 332 | 402 | 1.619 | 754 |
-|  | **cálculo** (plazas 16/7) | **143** | **34** | **480** | **0** |
+|  | **cálculo** (plazas 16/7) | **136** | **54** | **505** | **0** |
 | mitad ×2 | reglas | 274 | 2.267 | 2.610 | 58.631 |
 |  | reglas + `spendUntil` | 239 | 2.983 | 1.969 | 40.936 |
 |  | reglas + `spendUntil`, plazas 16/7 | 252 | 3.469 | 2.366 | 36.039 |
-|  | **cálculo** (plazas 16/7) | **66** | **280** | **995** | **10.141** |
+|  | **cálculo** (plazas 16/7) | **67** | **254** | **1.002** | **9.445** |
 | normal ×1 | reglas | 292 | 1.501 | 1.791 | 15.176 |
 |  | reglas + `spendUntil` | 254 | 1.713 | 1.426 | 8.546 |
 |  | reglas + `spendUntil`, plazas 16/7 | 267 | 1.809 | 1.579 | 8.873 |
-|  | **cálculo** (plazas 16/7) | **148** | **200** | **470** | **2.343** |
+|  | **cálculo** (plazas 16/7) | **147** | **199** | **532** | **2.348** |
 | normal ×1,5 | reglas | 238 | 3.231 | 1.863 | 81.634 |
 |  | reglas + `spendUntil` | 224 | 3.795 | 1.674 | 71.099 |
 |  | reglas + `spendUntil`, plazas 16/7 | 223 | 2.749 | 1.299 | 67.428 |
-|  | **cálculo** (plazas 16/7) | **27** | **593** | **440** | **41.635** |
+|  | **cálculo** (plazas 16/7) | **23** | **605** | **487** | **42.087** |
 | normal ×2 | reglas | 197 | 5.026 | 1.742 | 156.929 |
 |  | reglas + `spendUntil` | 176 | 4.495 | 1.668 | 145.438 |
 |  | reglas + `spendUntil`, plazas 16/7 | 144 | 4.585 | 1.774 | 150.113 |
-|  | **cálculo** (plazas 16/7) | **24** | **586** | **389** | **125.819** |
+|  | **cálculo** (plazas 16/7) | **24** | **589** | **373** | **126.412** |
 
 Puntos perdidos: semanal que se reinicia sin gastar, en puntos de una Ultra (uno de Team vale 0,54). Horas de espera:
 suma de todos los hilos; con la demanda por encima de lo que dan las cuentas, ninguna política la quita.
 
 - El cálculo pierde menos y corta menos en los seis casos, también contra las reglas con sus mismas plazas (16 y 7):
-  la mejora no viene solo de abrir plazas. En «mitad ×1» hace más traslados que `spendUntil`: 18 más, y 76 más con las
+  la mejora no viene solo de abrir plazas. En «mitad ×1» hace más traslados que `spendUntil`: 21 más, y 79 más con las
   mismas plazas.
-- Con la demanda de hoy sobra cuota haga lo que haga el reparto: en «mitad ×1» se pierden 523 puntos porque no hay
+- Con la demanda de hoy sobra cuota haga lo que haga el reparto: en «mitad ×1» se pierden 512 puntos porque no hay
   trabajo que gastarlos. Repartir mejor no crea trabajo.
 
 ## Elegido con el simulador
@@ -50,6 +50,8 @@ suma de todos los hilos; con la demanda por encima de lo que dan las cuentas, ni
   queda el reinicio más cercano, que además es lo que pidió Aitor.
 - `soonMs` 6 h y `leaveHorizonH` 0,5 h frente a 12 h y 2 h: los mismos cortes, menos de la mitad de traslados con la caché
   caliente.
+- Estas comparaciones se midieron antes de corregir cómo lee el simulador el ritmo de la sesión (0.3.1): entonces el
+  cálculo elegido perdía 523, 143, 66, 148, 27 y 24. La tabla de arriba ya lleva la corrección.
 
 ## Lo que no ve
 
