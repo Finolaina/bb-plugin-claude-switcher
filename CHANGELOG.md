@@ -14,6 +14,13 @@ project uses [Semantic Versioning](https://semver.org/).
   (en la primera lectura real eran 26 de 73, cuenta nuestra); un reintento con hora, sí. Dice también si lo
   que falta es una respuesta en su hilo (`interaction`) o que acabe el turno
   en marcha (`thread-busy`).
+- Con `balance` en `on`: «Send now» sobre un hilo ya colocado sale de una
+  cuenta agotada en vez de volver a ella; un turno oculto cuenta plaza en la
+  cuenta donde arrancó, aunque el proyecto cambie después; un mensaje detrás
+  de un turno que arranca no borra su cuenta; y el reintento de un proceso
+  matado es uno por cadena, no uno por hilo.
+- Simulador: mide el ritmo de la sesión entre dos lecturas, como producción.
+  Tabla recalculada en `docs/algoritmo-2026-12-25/SIMULADOR.md`.
 
 ## [0.3.0] - 2026-12-25
 

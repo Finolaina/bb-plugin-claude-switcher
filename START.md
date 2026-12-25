@@ -1,13 +1,14 @@
 # START · claude-switcher
 
-## Estado de la 0.3.0 (2026-12-25): un solo cálculo, en rama
+## Estado de la 0.3.x (2026-12-25): un solo cálculo, instalado en sombra
 
 Encargo de Aitor, 2026-12-25 (hilo thr_2a857hgswg → thr_f7xp6ksfbt). Plan, decisiones y simulación: `docs/algoritmo-2026-12-25/`.
 
 - [x] Cálculo, simulador, hilos colgados (casos 1, 2, 3, 6 y 7), plaza de un hilo parado, contador de esperas y RPC de `provider-retry`, con pruebas.
 - [x] Revisión en marcha fino: tres rondas (Codex Astra y code-reviewer) y la verificación de sus arreglos; todo lo grave, arreglado con su prueba y su mutante. Lo que queda, en `FALLOS-CONOCIDOS.md`.
-- [ ] `main`, etiqueta `v0.3.0` e instalación en `rules`.
-- [ ] Sombra unas horas → segunda mirada → `balance on` y `seatsTeam` 7 → vuelta atrás probada → tabla con las primeras horas reales.
+- [x] `main` (PR #14, 0be3e2b), etiqueta `v0.3.0` e instalación en `rules` el 2026-12-25 a las 13:47 (`bb plugin list`); los ajustes de antes, iguales. Rango del plugin: `^0.3.0`.
+- [ ] 0.3.1: contador de esperas sin lo programado a mano y los arreglos de la cuarta verificación. Última verificación, `main`, etiqueta e instalación.
+- [ ] Sombra encendida el 2026-12-25 a las 13:49 (`bb claude-switcher shadow`). Unas horas → segunda mirada → `balance on` y `seatsTeam` 7 → vuelta atrás probada → tabla con las primeras horas reales.
 - [ ] Más adelante, con `on` asentado: quitar las reglas de la 0.2.57 y sus ajustes (`src/policy.ts`, `src/switch.ts`).
 
 - [ ] Tras reescribir el historial sin nombres de proyectos (Aitor, 2026-11-03 ~19:15: «Sí, borrarlos del historial»): confirmar que GitHub Support purgó las vistas en caché de los commits viejos (d01559a y los de la rama de 0.2.37). Estado en `docs/plazas-2026-11-03/START-preguntas-abiertas.md`.
