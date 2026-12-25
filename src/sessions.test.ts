@@ -189,7 +189,16 @@ describe("shareSessions", () => {
     expect(await told([TEAM1], "/nowhere")).toBe(false);
     fs.addDir("/other/projects");
     expect(await told([TEAM1, "/other"])).toBe(false);
-    // Not read: not known.
+    // One that never answers keeps no other folder waiting (Codex CS032-002).
+    const stuck: SessionsIo = {
+      ...fs.io,
+      realpath: (p) => (p.startsWith("/stuck") ? new Promise<string>(() => {}) : fs.io.realpath(p)),
+    };
+    expect(await oneProjectsFolder({ target: TEAM2, sources: ["/stuck", TEAM1, "/other"], io: stuck })).toBe(false);
+    // A link to nowhere, and one not read: not known (Codex CS032-001).
+    fs.symlinks.set("/broken/projects", "/unmounted/projects");
+    fs.fail("realpath", "/broken/projects", "ENOENT");
+    expect(await told([TEAM1, "/broken"])).toBe(false);
     fs.fail("realpath", `${TEAM1}/projects`, "EACCES");
     expect(await told([TEAM1, DEFAULT])).toBe(false);
   });

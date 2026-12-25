@@ -76,7 +76,8 @@ async function resolved(
  * Whether every source's `projects/` already is the target's: no project has
  * anything to link then, and none of its folders needs a look (a project of
  * 27, on a loaded server, took longer than a dispatch waits: 2026-12-25).
- * False too when one could not be read: shareSessions tells of it.
+ * False as soon as one is another folder, a link to nowhere or not read, with
+ * no wait for the others: shareSessions looks at them, in its order.
  */
 export async function oneProjectsFolder({
   target,
@@ -87,11 +88,23 @@ export async function oneProjectsFolder({
   sources: readonly string[];
   io: SessionsIo;
 }): Promise<boolean> {
-  const errors: string[] = [];
-  const [at, ...from] = await Promise.all(
-    [target, ...new Set(sources)].map((dir) => resolved(io, `${dir}/projects`, errors)),
-  );
-  return errors.length === 0 && at != null && from.every((path) => path === null || path === at);
+  const folder = (dir: string) => io.realpath(`${dir}/projects`);
+  try {
+    const at = await folder(target);
+    await Promise.all(
+      [...new Set(sources)].map(async (dir) => {
+        const path = await folder(dir).catch(async (error: unknown) => {
+          // Nothing there at all: no conversation of its own to bring.
+          if ((error as NodeJS.ErrnoException).code === "ENOENT" && !(await io.exists(`${dir}/projects`))) return at;
+          throw error;
+        });
+        if (path !== at) throw new Error("another folder");
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
