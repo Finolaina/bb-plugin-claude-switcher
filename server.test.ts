@@ -26581,6 +26581,8 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     t.use("spare", usage(null, 100, 3));
     await t.refresh();
     expect(await t.send("thr-a", "claude-opus-5-6", "proj-1", textoTic)).toMatchObject({ action: "reject" });
+    t.use("spare", USES.spare);
+    await t.refresh();
     expect(await t.envOf("thr-a")).toEqual(dir("spare"));
   });
 
@@ -26659,6 +26661,10 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       [11, "claude-switcher"],
     ]);
     t.h.queued.splice(-2);
+    // Nor when another plugin would hold it too (R7-006).
+    t.h.queued.push({ id: "q-p", threadId: "thr-old", payload: { kind: "inline" }, sendAt: NOW + 5 * HOUR, waitingOn: { kind: "plugin", pluginId: "otro" }, createdAt: NOW - HOUR } as never);
+    expect((await t.health()).esperas).toHaveLength(2);
+    t.h.queued.splice(-1);
     // Two messages of a thread are two waits (R2-017).
     t.h.queued.push({ id: "q-a2", threadId: "thr-a", payload: { kind: "message" }, sendAt: null, waitingOn: { kind: "plugin", pluginId: "otro" }, createdAt: NOW + 60_000 } as never);
     expect((await t.health()).esperas.map((e: { minutos: number; quien: string }) => [e.minutos, e.quien])).toEqual([
@@ -27724,9 +27730,12 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     const t = await start(USES, atWork({ settings: { balance: "shadow" } }));
     await t.active("thr-hidden", "proj-1", { visibility: "hidden" });
     expect((await t.seatsOf()).work?.running ?? 0).toBe(0);
+    // Where it started, though its project has moved since (R7-001).
+    await t.h.harness.behavior.runCli(["use", "proj-1", "spare"]);
     await t.h.harness.behavior.setSettings({ balance: "on" });
     await settled();
-    expect((await t.seatsOf()).work).toMatchObject({ running: 1 });
+    const seats = await t.seatsOf();
+    expect([seats.work.running, seats.spare?.running ?? 0]).toEqual([1, 0]);
   });
 
   it("back to the rules, «Send now» brings the conversation back as well, also of a thread no dispatch placed (R6-002, R6-003)", async () => {
@@ -27752,6 +27761,8 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       { ...requested(requestId), seq },
       { ...requested(requestId), id: `x-${requestId}`, seq: seq + 1, type: "provider/error", data: { providerThreadId: "p", threadId: "thread-1", message: "Provider error", detail: "Claude Code process terminated by signal SIGKILL" } } as LoggedEvent,
     ];
+    const chained = (requestId: string, seq: number): LoggedEvent[] =>
+      log(requestId, seq).map((e) => (e.type === "client/turn/requested" ? { ...e, data: { ...(e.data as object), retryOfRequestId: "creq_1" } } : e) as LoggedEvent);
     const events: Record<string, LoggedEvent[]> = {};
     const t = await start(USES, { threadEvents: events });
     await t.send("thread-1");
@@ -27760,12 +27771,47 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     await settled();
     expect(t.h.retries).toHaveLength(1);
     for (const [i, id] of ["creq_2", "creq_3"].entries()) {
-      events["thread-1"] = log(id, 10 * (i + 1));
+      events["thread-1"] = chained(id, 10 * (i + 1));
       await t.send("thread-1");
       await t.active("thread-1");
       await t.h.harness.behavior.emitThreadEvent("turn.failed", killedAt(id, i + 2));
       await settled();
       expect(t.h.retries).toHaveLength(2);
     }
+    // Another message, whose first attempt met a limit too: a chain of its own (R7-004).
+    events["thread-1"] = log("creq_9", 50);
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", killedAt("creq_9", 2));
+    await settled();
+    expect(t.h.retries).toHaveLength(3);
+  });
+
+  // ---- The fourth check (Codex Astra r7; 2026-12-25)
+
+  it("switched off with a turn still starting, a second message leaves that turn's account as it is (R7-002)", async () => {
+    const t = await start(USES, atWork());
+    await t.send("thr-a");
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await t.h.harness.registrations.hooks["message.dispatch"]!(
+      makeMessageDispatchHookContext({
+        thread: thread({ id: "thr-a", projectId: "proj-1", status: "starting" }),
+        input: { text: "y esto", blocks: [] } as never,
+        requestedExecution: { providerId: "claude-code", model: "claude-opus-5-6" },
+        attempt: "start-turn",
+      }),
+    );
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+  });
+
+  it("«Send now» of a thread whose account ran out since goes to one that can (R7-003)", async () => {
+    const t = await start();
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    // It can: there again.
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    t.use("spare", usage(null, 100, 3));
+    await t.refresh();
+    expect(await t.envOf("thr-a")).not.toEqual(dir("spare"));
   });
 });

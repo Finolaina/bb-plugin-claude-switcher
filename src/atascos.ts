@@ -156,7 +156,7 @@ export function longWaits(
       (row) =>
         row.failureReason !== "Thread is archived" &&
         // Written for a later hour by whoever sent it: it is not held up. A retry with its hour is.
-        !(row.waitingOn?.kind === "time" && row.payload?.kind !== "retry" && (row.sendAt ?? 0) > now),
+        !(row.payload?.kind !== "retry" && (row.sendAt ?? 0) > now),
     )
     .sort((a, b) => a.createdAt - b.createdAt)
     .flatMap((row): Espera[] => {

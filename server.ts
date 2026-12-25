@@ -1026,6 +1026,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * says by then (Codex R2-004). `asked`: told only as bb asked, with no dispatch.
    */
   const given = new Map<string, { account: string; projectId: string; at: number; asked?: true }>();
+  /** By the rules, where each hidden turn under way started: it takes no seat till the calculation comes on. */
+  const hiddenOn = new Map<string, string>();
   /** The threads the calculation keeps waiting: asked again as a seat frees and after every refresh. */
   const balanceHeld = new Set<string>();
   /** What a thread spends, learned from the last day's samples (see learnFromSamples). */
@@ -1153,7 +1155,13 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       void storePlaced();
       // The turns under way with no seat, hidden ones, take theirs now (Codex R6-001).
       if (balancing()) {
-        for (const [id, projectId] of turnsUnderWay) if (seats.seatOf(id) === null) unseated.set(id, projectId);
+        for (const [id, projectId] of turnsUnderWay) {
+          if (seats.seatOf(id) !== null) continue;
+          // Its project may have been moved since it started (Codex R7-001).
+          const account = hiddenOn.get(id);
+          if (account !== undefined && !given.has(id)) given.set(id, { account, projectId, at: deps.now(), asked: true });
+          unseated.set(id, projectId);
+        }
         void countUnseated();
       }
     }
@@ -5620,6 +5628,14 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     if (thread.providerId === CLAUDE_CODE_PROVIDER) {
       turnsUnderWay.set(thread.id, thread.projectId);
       turnsStarted.set(thread.projectId, (turnsStarted.get(thread.projectId) ?? 0) + 1);
+      if (!balancing() && notTheUsersThread(thread) !== null)
+        void projectAccount(thread.projectId).then(
+          (home) => {
+            const account = home.bare ? current.defaultAccountName : home.account;
+            if (account !== null && turnsUnderWay.has(thread.id)) hiddenOn.set(thread.id, account);
+          },
+          () => undefined,
+        );
     }
     if (
       thread.providerId !== CLAUDE_CODE_PROVIDER ||
@@ -5769,6 +5785,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     failedOn.delete(thread.id);
     shadowed.delete(thread.id);
     given.delete(thread.id);
+    hiddenOn.delete(thread.id);
     unshared.delete(thread.id);
     roomyLimits.delete(thread.id);
     killed.delete(thread.id);
@@ -6728,7 +6745,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     let name =
       // Only told as bb asked, and no turn came of it: asked again, decided again.
       (kept?.asked === true && !turnsUnderWay.has(threadId) ? undefined : kept?.account) ??
-      (balancing() ? (seat === undefined ? placedThreads.get(threadId)?.account : seatName(seat)) : undefined);
+      (seat !== undefined && balancing() ? seatName(seat) : undefined);
+    /** Where its last turn ran, with nothing decided for this one («Send now»): there again if that account can (Codex R7-003). */
+    const before = name === undefined && balancing() ? placedThreads.get(threadId)?.account : undefined;
+    if (before !== undefined && turnsUnderWay.has(threadId)) name = before;
     if (name === undefined && !balancing()) {
       // «Send now» asks no dispatch: its conversation is brought back here (Codex R6-002).
       if (leftOn.has(threadId))
@@ -6776,27 +6796,30 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     }
     if (accounts.length === 0) await discover();
     if (name === undefined) {
-      // Never placed (a hidden thread, «Send now»): where its project is,
-      // unless that account cannot run it.
-      if (home === null || (home.owned && home.account === null)) return [];
-      const at = home.account ?? current.defaultAccountName;
+      // A hidden thread, «Send now»: where it was, or where its project is
+      // when it was never placed, unless that account cannot run it.
+      if (home === null || (home.owned && home.account === null)) {
+        if (before !== undefined) stays(before);
+        return envOf(before ?? null);
+      }
+      const at = before ?? home.account ?? current.defaultAccountName;
+      /** What tells bb of `at`: the default account has no variable, and the project's stands where it has one. */
+      const there = () => {
+        const account = at === current.defaultAccountName && !home.bare ? home.account : at;
+        stays(account ?? at);
+        return envOf(account);
+      };
       const model = threadModel.get(threadId) ?? current.preferredModel;
       const place = { account: at, lastTurnAt: null, movedAt: null, pinned: true };
       const to = choose(threadId, projectId, model, place, closedTo(home)).account;
       // Said, not left to the variable: bb read it before asking here, and it may be another by now (Codex R4-001).
-      if (to === null || to === at) {
-        stays(at);
-        return envOf(home.account);
-      }
+      if (to === null || to === at) return there();
       const shared = await within(
         shareProjectSessions(projectId, accountOrDefault(to), to, at),
         DISPATCH_LIMIT_MS,
         `thread ${threadId}: its sessions not shared into ${to}`,
       );
-      if (typeof shared !== "object" || !shared.value) {
-        stays(at);
-        return envOf(home.account);
-      }
+      if (typeof shared !== "object" || !shared.value) return there();
       name = to;
       runsOn(to);
     }
@@ -6888,6 +6911,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   }
   function noteTurnEnd(threadId: string): void {
     given.delete(threadId);
+    hiddenOn.delete(threadId);
     const placed = placedThreads.get(threadId);
     if (placed === undefined) return;
     placed.lastTurnAt = deps.now();
@@ -7342,11 +7366,13 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       `thread ${event.threadId}: its turn met a usage limit on ${ranOn}, which has quota to spare: not there again for ${Math.round(rest / 60_000)} min (${own.met} so far)`,
     );
   }
-  /** The threads whose turn was sent once more for that, till one goes well: an earlier attempt may have met a limit (Codex R6-007). */
-  const killed = new Set<string>();
+  /** By thread, the chain of retries sent once more for that: an earlier attempt of it may have met a limit (Codex R6-007), and a new message is another (R7-004). */
+  const killed = new Map<string, string | null>();
   /** Its process was killed: once more, a minute later, wherever it is placed then. */
   async function retryKilled(event: PluginTurnFailedEvent): Promise<void> {
-    killed.add(event.threadId);
+    const { chain } = await loggedTurn(event.threadId, event);
+    if (event.attemptNumber > 1 && killed.has(event.threadId) && killed.get(event.threadId) === chain) return;
+    killed.set(event.threadId, chain);
     bb.log.info(`thread ${event.threadId}: its process was killed; its turn is sent once more`);
     await retryTurn(event, "Se reintenta: el proceso del turno murió", deps.now() + 60_000);
   }
@@ -7527,7 +7553,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     try {
       decision = await dispatchDecision(ctx);
       // Placed by the rules: what the calculation gave its last turn is over.
-      if (ctx.attempt === "start-turn" && !balancing()) given.delete(ctx.thread.id);
+      // Not one queued behind a turn that is still starting (Codex R7-002).
+      if (ctx.attempt === "start-turn" && !balancing() && !TURN_UNDER_WAY.has(ctx.thread.status)) given.delete(ctx.thread.id);
       if (current.balance === "shadow") noteShadow(ctx, decision);
     } finally {
       // The move this dispatch made stops holding its project once its
@@ -8907,7 +8934,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     let failed = event;
     if (mayBeLost) {
       const text = await failureText(event.threadId, event.requestId);
-      if (text !== null && isProcessKilled(text) && (event.attemptNumber === 1 || !killed.has(event.threadId))) {
+      if (text !== null && isProcessKilled(text)) {
         await retryKilled(event);
         return;
       }
