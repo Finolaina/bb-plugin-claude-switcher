@@ -73,6 +73,41 @@ async function resolved(
 }
 
 /**
+ * Whether every source's `projects/` already is the target's: no project has
+ * anything to link then, and none of its folders needs a look (a project of
+ * 27, on a loaded server, took longer than a dispatch waits: 2026-12-25).
+ * False as soon as one is another folder, a link to nowhere or not read, with
+ * no wait for the others: shareSessions looks at them, in its order.
+ */
+export async function oneProjectsFolder({
+  target,
+  sources,
+  io,
+}: {
+  target: string;
+  sources: readonly string[];
+  io: SessionsIo;
+}): Promise<boolean> {
+  const folder = (dir: string) => io.realpath(`${dir}/projects`);
+  try {
+    const at = await folder(target);
+    await Promise.all(
+      [...new Set(sources)].map(async (dir) => {
+        const path = await folder(dir).catch(async (error: unknown) => {
+          // Nothing there at all: no conversation of its own to bring.
+          if ((error as NodeJS.ErrnoException).code === "ENOENT" && !(await io.exists(`${dir}/projects`))) return at;
+          throw error;
+        });
+        if (path !== at) throw new Error("another folder");
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Links into `target`'s sessions of the project every session (and its
  * folder) one of `sources` has and the target lacks. `sources` are config
  * dirs, in order of preference: the first that has a session gives it. A

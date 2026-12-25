@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { nodeSessionsIo } from "./node-io.js";
-import { projectKey, shareSessions, type SessionsIo } from "./sessions.js";
+import { oneProjectsFolder, projectKey, shareSessions, type SessionsIo } from "./sessions.js";
 
 /**
  * An in-memory filesystem: files, directories and symlinks by absolute
@@ -174,6 +174,33 @@ describe("shareSessions", () => {
     });
     expect(result).toEqual({ linked: 0, skipped: "shared", errors: [] });
     expect(fs.made).toEqual([]);
+  });
+
+  it("tells when every account's projects directory is the target's, and only then", async () => {
+    const fs = memoryFs();
+    fs.addDir("/home/aitor/.claude/projects");
+    fs.addDir(`${TEAM1}/projects`);
+    fs.addDir(`${TEAM2}/projects`);
+    fs.real.set(`${TEAM1}/projects`, "/home/aitor/.claude/projects");
+    fs.real.set(`${TEAM2}/projects`, "/home/aitor/.claude/projects");
+    const told = (sources: string[], target = TEAM2) => oneProjectsFolder({ target, sources, io: fs.io });
+    // An account with no conversation at all has none to bring.
+    expect(await told([TEAM1, DEFAULT, TEAM2, "/nowhere"])).toBe(true);
+    expect(await told([TEAM1], "/nowhere")).toBe(false);
+    fs.addDir("/other/projects");
+    expect(await told([TEAM1, "/other"])).toBe(false);
+    // One that never answers keeps no other folder waiting (Codex CS032-002).
+    const stuck: SessionsIo = {
+      ...fs.io,
+      realpath: (p) => (p.startsWith("/stuck") ? new Promise<string>(() => {}) : fs.io.realpath(p)),
+    };
+    expect(await oneProjectsFolder({ target: TEAM2, sources: ["/stuck", TEAM1, "/other"], io: stuck })).toBe(false);
+    // A link to nowhere, and one not read: not known (Codex CS032-001).
+    fs.symlinks.set("/broken/projects", "/unmounted/projects");
+    fs.fail("realpath", "/broken/projects", "ENOENT");
+    expect(await told([TEAM1, "/broken"])).toBe(false);
+    fs.fail("realpath", `${TEAM1}/projects`, "EACCES");
+    expect(await told([TEAM1, DEFAULT])).toBe(false);
   });
 
   it("skips a project whose path is not on this machine", async () => {

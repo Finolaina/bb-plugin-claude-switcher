@@ -27873,6 +27873,26 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(await t.envOf("thr-a")).toEqual([]);
   });
 
+  it("a thread moves at once where the accounts share one conversations folder, however many folders its project has (2026-12-25)", async () => {
+    const looked: string[] = [];
+    const t = await start({ ...USES, work: usage(100, 100, 90, 100, 5) }, atWork({
+      environments: SITE,
+      threadEvents: { "thr-a": [{ seq: 1, type: "turn/completed", data: {}, createdAt: NOW - 60_000 } as LoggedEvent] },
+      sessionsIo: {
+        ...sessionsOnSpare([]),
+        realpath: async (p) => (p.endsWith("/projects") ? "/shared/projects" : p),
+        exists: async (p) => {
+          looked.push(p);
+          return true;
+        },
+      },
+    }));
+    looked.length = 0;
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    expect(looked).toEqual([]);
+  });
+
   it("a hidden turn's failure is of the account it was told to run on, though no dispatch placed it (R4-008)", async () => {
     const t = await start(USES, atWork());
     expect(await t.envOf("thread-1")).toEqual(dir("work"));
@@ -27880,6 +27900,19 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1", NOW + 2 * HOUR));
     await settled();
     expect((await t.health()).limites).toEqual([expect.objectContaining({ cuenta: "work" })]);
+  });
+
+  it("the running threads not listed after a reload, no hidden turn's start is forgotten (Fable, 2026-12-25)", async () => {
+    const kept = { "thr-hidden": "work" };
+    const t = await start(USES, atWork({
+      kvPreset: { "hidden-turns": kept },
+      settings: { balance: "shadow" },
+      beforeThreadsList: async () => {
+        throw new Error("bb not answering");
+      },
+    }));
+    await settled();
+    expect(await kvOf(t, "hidden-turns")).toEqual(kept);
   });
 
   it("a message let go that another plugin kept back is decided again once its seat is given up (R8-003)", async () => {

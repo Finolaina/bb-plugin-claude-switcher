@@ -153,6 +153,9 @@ MUTANTES = [
     ("el oculto acabado se olvida (R8-002)", V, "for (const id of hiddenOn.keys()) if (!turnsUnderWay.has(id)) forgetHidden(id);", ""),
     ("el oculto cuenta al recargar encendido (R8-002)", V, "startedBefore.get(t.id) ?? hiddenOn.get(t.id)", "startedBefore.get(t.id)"),
     ("sin plaza se decide otra vez (R8-003)", V, "(balancing() && seats.seatOf(threadId) === null));", "false);"),
+    ("carpeta común, se sale al momento", V, "if (await oneProjectsFolder({ target, sources, io })) return true;", ""),
+    ("carpeta distinta no es común", "src/sessions.ts", 'if (path !== at) throw new Error("another folder");', ""),
+    ("enlace roto no es carpeta común", "src/sessions.ts", ' && !(await io.exists(`${dir}/projects`))) return at;', ") return at;"),
     ("el descanso sigue al login (R8-005)", V, "till.set(a.accountUuid, Math.max(rest, till.get(a.accountUuid) ?? 0));", ""),
 ]
 
@@ -172,7 +175,7 @@ def copia(base, n):
 
 def pruebas(d):
     r = subprocess.run(
-        ["node_modules/.bin/vitest", "run", "src/balance.test.ts", "src/seats.test.ts", "src/atascos.test.ts", "src/ui.test.ts"],
+        ["node_modules/.bin/vitest", "run", "src/balance.test.ts", "src/seats.test.ts", "src/atascos.test.ts", "src/ui.test.ts", "src/sessions.test.ts"],
         cwd=d, capture_output=True, text=True, timeout=120)
     if r.returncode != 0:
         return "muerto", r.stdout

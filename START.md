@@ -1,14 +1,30 @@
 # START · claude-switcher
 
-## Estado de la 0.3.x (2026-12-25): un solo cálculo, instalado en sombra
+## Estado de la 0.3.x (2026-12-25): un solo cálculo, encendido
 
 Encargo de Aitor, 2026-12-25 (hilo thr_2a857hgswg → thr_f7xp6ksfbt). Plan, decisiones y simulación: `docs/algoritmo-2026-12-25/`.
 
 - [x] Cálculo, simulador, hilos colgados (casos 1, 2, 3, 6 y 7), plaza de un hilo parado, contador de esperas y RPC de `provider-retry`, con pruebas.
 - [x] Revisión en marcha fino: tres rondas (Codex Astra y code-reviewer) y la verificación de sus arreglos; todo lo grave, arreglado con su prueba y su mutante. Lo que queda, en `FALLOS-CONOCIDOS.md`.
 - [x] `main` (PR #14, 0be3e2b), etiqueta `v0.3.0` e instalación en `rules` el 2026-12-25 a las 13:47 (`bb plugin list`); los ajustes de antes, iguales. Rango del plugin: `^0.3.0`.
-- [ ] 0.3.1: contador de esperas sin lo programado a mano y los arreglos de la cuarta verificación. Última verificación hecha (Codex Astra r8, tope de la marcha fino, 8 de 8): 2 high, 4 medium y 1 low; los high y 2 medium, arreglados con prueba y mutante; el resto, en `FALLOS-CONOCIDOS.md`. Falta `main`, etiqueta e instalación.
-- [ ] Sombra encendida el 2026-12-25 a las 13:49 (`bb claude-switcher shadow`). Unas horas → segunda mirada → `balance on` y `seatsTeam` 7 → vuelta atrás probada → tabla con las primeras horas reales.
+- [x] 0.3.1 en `main` (PR #15, 3eb64b9), etiqueta `v0.3.1` e instalada el 2026-12-25 a las 14:45. Última verificación (Codex Astra r8, tope de la marcha fino, 8 de 8): 2 high, 4 medium y 1 low; los high y 2 medium, arreglados con prueba y mutante; el resto, en `FALLOS-CONOCIDOS.md`. Contador de esperas contra la cola real: 11 y 11, sin los hilos archivados (cuenta nuestra).
+- [x] Encender `on`: decisión de Fable (hilo thr_2a857hgswg, 2026-12-25 15:05, R-4): encender hoy ~17:00 y rediseñar después.
+  - [x] Sus dos dudas, miradas en el código: si bb no da la lista de turnos, la reconstrucción falla antes de olvidar nada (prueba nueva); la plaza se toma siempre antes de fijar la cuenta del hilo, y si caducó, ya no hay ninguna reservada que contradecir (prueba R8-003).
+  - [x] Guardia `auto_xhy7nwwd6a0` (cada 10 min, en el servidor de bb, temporal): cuadra las plazas con la cuenta real de cada proceso y vuelve a `rules` sola. Registro: `~/Desarrollo/_wt/tmp/thr_f7xp6ksfbt/guardia/guardia-balance.log` en el NUC. En sombra cuadró: 33 turnos, 0 descuadres.
+  - [x] `balance on` el 2026-12-25 a las 16:57, con 3 h de sombra (128 turnos, 31 irían a otra cuenta, 0 esperas nuevas). Cuadre al momento: 31 turnos, 0 descuadres. Vuelta atrás probada: `rules` 17:03:06 y `on` 17:03:43, 0 descuadres en las dos.
+  - [ ] La guardia volvió a `rules` el 2026-12-25 a las 21:44:03: plazas de una Ultra descuadradas en dos lecturas (21:34 y 21:44: cuenta 6 y hay 7). Causa, hilo a hilo (procesos del i9 y del NUC contra `seats --json` y el registro del plugin): un solo turno, empezado a las 12:35:48 con la 0.2.57 y todavía en marcha. Su proceso vive desde el 24-dic a las 18:39 en una cuenta y la 0.2.57 lo apuntó en la del proyecto, que ya era otra («where its turn started is unknown»); la 0.3.x heredó el apunte de `running-seats` al recargar. El descuadre venía de antes de encender: lo tapaba otro turno de la misma cuenta cuyo proceso no se ve, que acabó a las 21:26:57. Los demás turnos cuadran, y tres hilos movidos con `on` arrancaron proceso nuevo en la cuenta nueva (17:39:39, 21:10:18, 21:30:51).
+    - Encendido otra vez el 2026-12-25 a las 21:49:04 (decisión de Fable, R-4, hilo thr_2a857hgswg, 21:50; parón de 5 min 1 s). La guardia lleva una excepción con nombre: thr_ph5qmjmqni, turno `da251aaab6-t10`, arrancado a las 12:35:48 (seq 11571), contado en una cuenta y corriendo en otra. Caduca cuando ese turno acaba; cualquier otro descuadre, o ese hilo de otra forma, vuelve a `rules`. Cuadre de las 21:49:10, limpio.
+    - Tabla del 26-dic: las dos tandas de `on` (16:57-21:44 y desde las 21:49), el parón, y a cuánto llegó la cuenta que se reinicia a las 11:00.
+    - Para el rediseño (Fable, 2026-12-25): al instalar o recargar, lo heredado se contrasta con dónde vive el proceso, o se marca «sin comprobar» y no cuenta como plaza cierta. Misma clase que L-044. La 0.3.2 se rehace ahí; no se instala.
+  - [ ] `bb panel decision` rechazó apuntarlo (rc 3, «toca dinero»): sin apuntar; lo cubren el encargo de Aitor y la decisión de Fable. Decirlo en el cierre.
+  - [x] Primera hora (16:57-18:05, registro de la guardia y `bb claude-switcher`, cuenta nuestra): 50 turnos, 0 cortes, 0 límites, 0 esperas por plaza, 0 descuadres. `seatsTeam` 7 a las 18:06; cuadre de las 18:06:20, limpio.
+  - [ ] 26-dic: a cuánto llegó mariscal a las 11:00 frente a lo que proyectaban las reglas; quitar la guardia; decir si `spendUntil` y `opusOverflowRoom` pintan algo con `on`. Aviso programado a este hilo a las 10:50.
+- [ ] Rediseño (otra pieza, otra revisión): un único apunte por turno, escrito al arrancar y guardado, como única fuente del recuento de plazas; hoy sale de cinco sitios (`given`, `placedThreads`, `hiddenOn`, `running-seats`, la cuenta del proyecto) y L-044 se ha reabierto en cuatro rondas. Plan de una página a Fable antes de construir.
+- [x] Sombra del 2026-12-25, 13:49 a 16:55 (`bb claude-switcher shadow`).
+- [ ] 0.3.2, APLAZADA, ni fusionada ni instalada (PR #16, borrador; rama `fix/0.3.2`). Un hilo que cambió de cuenta esperó 90 s (17:17:54-17:19:24) mirando 27 carpetas que en el servidor ya son la misma. El arreglo (`oneProjectsFolder` dentro del despacho) pasa la suite (f477cbb, 1111 y 768 pruebas, 3 de 3 mutantes), pero llegó al tope de la marcha normal, 2 de 2, con 3 altos y 1 medio aceptados (libro `switcher-032-carpeta-comun`: L-001, L-002, L-004, L-005): solo en instalaciones donde alguna cuenta tiene carpeta propia. Una pasada anterior de la ronda 2 se lanzó por error sobre e7dc9c1 y no cuenta.
+  - Propuesta para Fable (R-4), junto al plan del rediseño: comprobarlo en el refresco de cuentas y no en el despacho; común solo si todas resuelven a la misma carpeta, sin excepción por ausencia; y sin atajo si la cuenta de salida no está en la lista.
+  - Mientras tanto: un cambio de cuenta puede tardar hasta unos 90 s, sin perder nada.
+- [ ] Tabla antes/después con las primeras horas reales (26-dic, tras las 11:00).
 - [ ] Más adelante, con `on` asentado: quitar las reglas de la 0.2.57 y sus ajustes (`src/policy.ts`, `src/switch.ts`).
 
 - [ ] Tras reescribir el historial sin nombres de proyectos (Aitor, 2026-11-03 ~19:15: «Sí, borrarlos del historial»): confirmar que GitHub Support purgó las vistas en caché de los commits viejos (d01559a y los de la rama de 0.2.37). Estado en `docs/plazas-2026-11-03/START-preguntas-abiertas.md`.
