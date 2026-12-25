@@ -14,10 +14,12 @@ Encargo de Aitor, 2026-12-25 (hilo thr_2a857hgswg → thr_f7xp6ksfbt). Plan, dec
   - [x] `balance on` el 2026-12-25 a las 16:57, con 3 h de sombra (128 turnos, 31 irían a otra cuenta, 0 esperas nuevas). Cuadre al momento: 31 turnos, 0 descuadres. Vuelta atrás probada: `rules` 17:03:06 y `on` 17:03:43, 0 descuadres en las dos.
   - [ ] `bb panel decision` rechazó apuntarlo (rc 3, «toca dinero»): sin apuntar; lo cubren el encargo de Aitor y la decisión de Fable. Decirlo en el cierre.
   - [x] Primera hora (16:57-18:05, registro de la guardia y `bb claude-switcher`, cuenta nuestra): 50 turnos, 0 cortes, 0 límites, 0 esperas por plaza, 0 descuadres. `seatsTeam` 7 a las 18:06; cuadre de las 18:06:20, limpio.
-  - [ ] 26-dic: a cuánto llegó mariscal a las 11:00 frente a lo que proyectaban las reglas; quitar la guardia; decir si `spendUntil` y `opusOverflowRoom` pintan algo con `on`.
+  - [ ] 26-dic: a cuánto llegó mariscal a las 11:00 frente a lo que proyectaban las reglas; quitar la guardia; decir si `spendUntil` y `opusOverflowRoom` pintan algo con `on`. Aviso programado a este hilo a las 10:50.
 - [ ] Rediseño (otra pieza, otra revisión): un único apunte por turno, escrito al arrancar y guardado, como única fuente del recuento de plazas; hoy sale de cinco sitios (`given`, `placedThreads`, `hiddenOn`, `running-seats`, la cuenta del proyecto) y L-044 se ha reabierto en cuatro rondas. Plan de una página a Fable antes de construir.
 - [x] Sombra del 2026-12-25, 13:49 a 16:55 (`bb claude-switcher shadow`).
-- [ ] 0.3.2: un hilo que cambió de cuenta esperó 90 s (17:17:54-17:19:24) mirando 27 carpetas que en el servidor ya son la misma. Ahora lo ve al momento (`oneProjectsFolder`, `src/sessions.ts`). Falta publicarla e instalarla.
+- [ ] 0.3.2, APLAZADA, ni fusionada ni instalada (PR #16, borrador; rama `fix/0.3.2`). Un hilo que cambió de cuenta esperó 90 s (17:17:54-17:19:24) mirando 27 carpetas que en el servidor ya son la misma. El arreglo (`oneProjectsFolder` dentro del despacho) pasa la suite (f477cbb, 1111 y 768 pruebas, 3 de 3 mutantes), pero llegó al tope de la marcha normal, 2 de 2, con 3 altos y 1 medio aceptados (libro `switcher-032-carpeta-comun`: L-001, L-002, L-004, L-005): solo en instalaciones donde alguna cuenta tiene carpeta propia. Una pasada anterior de la ronda 2 se lanzó por error sobre e7dc9c1 y no cuenta.
+  - Propuesta para Fable (R-4), junto al plan del rediseño: comprobarlo en el refresco de cuentas y no en el despacho; común solo si todas resuelven a la misma carpeta, sin excepción por ausencia; y sin atajo si la cuenta de salida no está en la lista.
+  - Mientras tanto: un cambio de cuenta puede tardar hasta unos 90 s, sin perder nada.
 - [ ] Tabla antes/después con las primeras horas reales (26-dic, tras las 11:00).
 - [ ] Más adelante, con `on` asentado: quitar las reglas de la 0.2.57 y sus ajustes (`src/policy.ts`, `src/switch.ts`).
 
