@@ -72,6 +72,8 @@ interface HeaderInput {
     owned: boolean;
     external: boolean;
   }>;
+  /** With balance = on, the account each thread runs on. */
+  threadAccounts?: Readonly<Record<string, string>>;
 }
 
 /** Above this share of any window an account is shown as running low. */
@@ -88,6 +90,8 @@ export function headerStatus(
   state: HeaderInput,
   projectId: string,
   now: number,
+  /** With balance = on, a thread's account is its own (State.threadAccounts). */
+  threadId?: string,
 ): {
   account: string | null;
   tone: "ok" | "tight" | "out" | "unknown" | "nologin";
@@ -97,10 +101,12 @@ export function headerStatus(
 } | null {
   const project = state.projects.find((p) => p.id === projectId);
   if (project === undefined) return null;
+  const own = threadId === undefined || project.external ? undefined : state.threadAccounts?.[threadId];
   const account =
-    project.external || project.owned
+    own ??
+    (project.external || project.owned
       ? project.account
-      : state.defaultAccountName;
+      : state.defaultAccountName);
   // The numbers the plugin acts on, even when a later query failed.
   const entry = state.accounts.find((a) => a.name === account);
   const usage = entry?.usage ?? null;

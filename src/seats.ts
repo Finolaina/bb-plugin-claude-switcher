@@ -13,7 +13,8 @@
 // reservation. That is the lock; keep it that way (no promise in here).
 import type { AccountKind } from "./accounts.js";
 
-export type SeatState = "running" | "reserved";
+/** "parked": its turn is under way but stands still (waiting for an answer, or silent for long): it takes no seat. */
+export type SeatState = "running" | "reserved" | "parked";
 
 export interface SeatSettings {
   /** Threads at once on a Max account; 0 = no limit. */
@@ -99,6 +100,8 @@ export interface AccountSeats {
   reserved: number;
   /** Waiting threads, first in line first. */
   queued: string[];
+  /** Threads whose turn stands still, not counted in `running`; only when there is one. */
+  parked?: string[];
   /** Seats held from outside bb (see holdExternal), by id; only when there is one. */
   external?: { id: string; until: number }[];
 }
@@ -158,7 +161,7 @@ export class Seats {
   private taken(account: string): number {
     let n = 0;
     for (const seat of this.seats.values())
-      if (seat.account === account) n += 1;
+      if (seat.account === account && seat.state !== "parked") n += 1;
     const now = this.clock();
     for (const hold of this.external.values())
       if (hold.account === account && hold.until > now) n += 1;
@@ -278,6 +281,23 @@ export class Seats {
     return { over };
   }
 
+  /** The thread's running turn stands still: its seat goes to others till unpark. Its account; null when it runs none. */
+  park(threadId: string): string | null {
+    const seat = this.seats.get(threadId);
+    if (seat?.state !== "running") return null;
+    seat.state = "parked";
+    this.changed();
+    return seat.account;
+  }
+
+  /** The parked turn goes on: it counts again, over the capacity if need be. Its account; null when it was not parked. */
+  unpark(threadId: string, now: number): string | null {
+    const seat = this.seats.get(threadId);
+    if (seat?.state !== "parked") return null;
+    this.confirm(threadId, seat.account, now);
+    return seat.account;
+  }
+
   /** The thread's turn ended, or the thread went: its seat or its place in line goes. The account it was on, or null. */
   release(threadId: string): string | null {
     const account =
@@ -383,6 +403,18 @@ export class Seats {
     return { account: waiting.account, position };
   }
 
+  /** The turns begun `ms` ago or more, and the parked ones: only these can stand still. `turn`: see turnOf. */
+  oldTurns(now: number, ms: number): { threadId: string; turn: unknown }[] {
+    return [...this.seats]
+      .filter(([, s]) => s.state === "parked" || (s.state === "running" && now - s.at >= ms))
+      .map(([threadId, turn]) => ({ threadId, turn }));
+  }
+
+  /** The thread's running turn: another one of it is another value. */
+  turnOf(threadId: string): unknown {
+    return this.seats.get(threadId);
+  }
+
   /** The thread's seat, or null. */
   seatOf(threadId: string): { account: string; state: SeatState } | null {
     const seat = this.seats.get(threadId);
@@ -405,7 +437,7 @@ export class Seats {
       for (const seat of this.seats.values())
         if (seat.account === name) {
           if (seat.state === "running") running += 1;
-          else reserved += 1;
+          else if (seat.state === "reserved") reserved += 1;
         }
       out[name] = {
         capacity: this.capacity(name),
@@ -417,6 +449,8 @@ export class Seats {
         .filter((h) => h.account === name)
         .map((h) => ({ id: h.id, until: h.until }));
       if (external.length > 0) out[name]!.external = external;
+      const parked = [...this.seats].filter(([, s]) => s.account === name && s.state === "parked").map(([id]) => id);
+      if (parked.length > 0) out[name]!.parked = parked;
     }
     return out;
   }

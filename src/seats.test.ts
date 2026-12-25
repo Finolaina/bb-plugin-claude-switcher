@@ -334,3 +334,29 @@ describe("seatCeiling: the seats of a Max account by its load (Aitor 2026-11-03)
     expect(seatCeiling(4, false, null, 0)).toEqual({ capacity: 4, why: null });
   });
 });
+
+describe("Seats: a thread that stands still (Aitor 2026-12-25, «que lo puedan soltar»)", () => {
+  it("gives its seat up while parked and takes it back as it goes on", () => {
+    const s = seats();
+    s.confirm("t1", "a", T0);
+    s.confirm("t2", "a", T0);
+    expect(s.free("a")).toBe(0);
+    expect(s.park("t1")).toBe("a");
+    expect(s.free("a")).toBe(1);
+    expect(s.snapshot(["a"])["a"]).toMatchObject({ running: 1, parked: ["t1"] });
+    expect(s.seatOf("t1")).toEqual({ account: "a", state: "parked" });
+    expect(s.unpark("t1", T0 + 1)).toBe("a");
+    expect(s.free("a")).toBe(0);
+    expect(s.snapshot(["a"])["a"]!.parked).toBeUndefined();
+  });
+  it("parks only a running turn, and a parked one that ends is gone", () => {
+    const s = seats();
+    s.reserve("t1", "a", T0);
+    expect(s.park("t1")).toBeNull();
+    s.confirm("t1", "a", T0);
+    s.park("t1");
+    expect(s.release("t1")).toBe("a");
+    expect(s.unpark("t1", T0)).toBeNull();
+    expect(s.free("a")).toBe(2);
+  });
+});

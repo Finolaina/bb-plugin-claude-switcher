@@ -142,11 +142,16 @@ export function isRefusal(failure: PluginTurnFailedEvent): boolean {
  * (code-reviewer r2, nit).
  */
 const SESSION_LOSS =
-  /not logged in\b|please run \/login|login reached its time limit|(?:api error:|http|status) 401\b|\b401 unauthorized|authentication_error|oauth token has expired/i;
+  /not logged in\b|please run \/login|login reached its time limit|(?:api error:|http|status) 401\b|\b401 unauthorized|authentication_error|oauth token has expired|oauth session expired/i;
 
 /** The text of a failed turn says its account has no session on its machine. */
 export function isSessionLoss(text: string): boolean {
   return SESSION_LOSS.test(text);
+}
+
+/** The turn's process was killed (out of memory, a machine that restarts): neither the account's nor the turn's fault. */
+export function isProcessKilled(text: string): boolean {
+  return /terminated by signal SIG(?:KILL|TERM)\b/.test(text);
 }
 
 /**

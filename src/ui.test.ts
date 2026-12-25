@@ -227,6 +227,13 @@ describe("headerStatus", () => {
     });
     expect(headerStatus(base, "p-missing", NOW)).toBeNull();
   });
+
+  it("with an account per thread, shows the thread's, and its project's when it has none", () => {
+    const own = { ...base, threadAccounts: { t1: "work" } };
+    expect(headerStatus(own, "p-default", NOW, "t1")?.account).toBe("work");
+    expect(headerStatus(own, "p-default", NOW, "t2")?.account).toBe(headerStatus(base, "p-default", NOW)?.account);
+    expect(headerStatus(own, "p-ext", NOW, "t1")?.account).toBe(headerStatus(base, "p-ext", NOW)?.account);
+  });
 });
 
 describe("windowForecast", () => {

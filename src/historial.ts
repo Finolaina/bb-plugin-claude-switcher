@@ -40,6 +40,18 @@ export const HISTORIAL_MIGRATIONS = [
   // whose general weekly runs out with Fable half spent (Aitor 2026-11-07:
   // «se sigue disparando el tema la cuenta semanal y fable se queda sin gastar»).
   `ALTER TABLE seat_samples ADD COLUMN preferred_weekly REAL`,
+  // balance = shadow (0.3.0): where the rules ran each turn, and where the
+  // single calculation would have.
+  `CREATE TABLE shadow (
+    at INTEGER NOT NULL,
+    thread TEXT NOT NULL,
+    model TEXT NOT NULL,
+    held INTEGER NOT NULL,
+    rules TEXT,
+    chosen TEXT,
+    why TEXT NOT NULL
+  )`,
+  `CREATE INDEX shadow_at ON shadow (at)`,
 ];
 
 /** What this module needs of a better-sqlite3 handle. */
@@ -128,6 +140,7 @@ export function prune(db: HistorialDb, now: number): void {
   const cut = now - HISTORIAL_MS;
   db.prepare(`DELETE FROM seat_samples WHERE at < ?`).run(cut);
   db.prepare(`DELETE FROM stuck WHERE at < ?`).run(cut);
+  db.prepare(`DELETE FROM shadow WHERE at < ?`).run(cut);
 }
 
 interface SampleDbRow {
@@ -193,6 +206,97 @@ export function readStuck(db: HistorialDb, since: number): StuckRow[] {
     projectBusy: r.project_busy === 1,
     line: r.line,
   }));
+}
+
+/** A turn in shadow; null account: it waited. */
+export interface ShadowRow {
+  at: number;
+  thread: string;
+  model: string;
+  /** 1: the rules held it first, wherever it went later. */
+  held: number;
+  rules: string | null;
+  chosen: string | null;
+  why: string;
+}
+
+/** Its row. */
+export function addShadow(db: HistorialDb, r: ShadowRow): number {
+  const done = db.prepare(`INSERT INTO shadow (at, thread, model, held, rules, chosen, why) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+    r.at,
+    r.thread,
+    r.model,
+    r.held,
+    r.rules,
+    r.chosen,
+    r.why,
+  ) as { lastInsertRowid: number | bigint };
+  return Number(done.lastInsertRowid);
+}
+
+/** The rules held the turn of `row`, and let it go now, on `account`. */
+export function ranInShadow(db: HistorialDb, row: number, account: string): void {
+  db.prepare(`UPDATE shadow SET rules = ? WHERE rowid = ?`).run(account, row);
+}
+
+/** The turn of `row` never ran. */
+export function dropShadow(db: HistorialDb, row: number): void {
+  db.prepare(`DELETE FROM shadow WHERE rowid = ?`).run(row);
+}
+
+export function readShadow(db: HistorialDb, since: number): ShadowRow[] {
+  return db
+    .prepare(`SELECT at, thread, model, held, rules, chosen, why FROM shadow WHERE at >= ? ORDER BY at`)
+    .all(since) as ShadowRow[];
+}
+
+export interface ShadowReport {
+  turnos: number;
+  /** Turns the calculation would have run on another account. */
+  distintos: number;
+  /** Turns the rules held, and the calculation would have run. */
+  esperasEvitadas: number;
+  /** Turns the calculation would have held, and the rules ran. */
+  esperasNuevas: number;
+  /** Per account, the turns each sends there. */
+  cuentas: Record<string, { reglas: number; calculo: number }>;
+  filas: { at: number; hilo: string; modelo: string; reglas: string | null; calculo: string | null; porque: string }[];
+}
+
+export function shadowReport(rows: readonly ShadowRow[]): ShadowReport {
+  const cuentas: ShadowReport["cuentas"] = {};
+  const of = (name: string) => (cuentas[name] ??= { reglas: 0, calculo: 0 });
+  for (const r of rows) {
+    if (r.rules !== null) of(r.rules).reglas += 1;
+    if (r.chosen !== null) of(r.chosen).calculo += 1;
+  }
+  return {
+    turnos: rows.length,
+    distintos: rows.filter((r) => r.rules !== r.chosen).length,
+    esperasEvitadas: rows.filter((r) => r.held === 1 && r.chosen !== null).length,
+    esperasNuevas: rows.filter((r) => r.held === 0 && r.chosen === null).length,
+    cuentas,
+    filas: rows.map((r) => ({
+      at: r.at,
+      hilo: r.thread,
+      modelo: r.model,
+      reglas: r.rules,
+      calculo: r.chosen,
+      porque: r.why,
+    })),
+  };
+}
+
+export function shadowText(r: ShadowReport, hours: number): string {
+  if (r.turnos === 0) return `Sin turnos en sombra en las últimas ${hours} h (balance = shadow los apunta).\n`;
+  return `${[
+    `Últimas ${hours} h: ${r.turnos} turnos; ${r.distintos} irían a otra cuenta; ${r.esperasEvitadas} que esperaron habrían arrancado; ${r.esperasNuevas} que arrancaron habrían esperado.`,
+    "",
+    "cuenta\treglas\tcálculo",
+    ...Object.entries(r.cuentas)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, n]) => `${name}\t${n.reglas}\t${n.calculo}`),
+  ].join("\n")}\n`;
 }
 
 const MADRID = new Intl.DateTimeFormat("sv-SE", {

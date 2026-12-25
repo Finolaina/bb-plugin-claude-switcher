@@ -33,8 +33,10 @@ import {
   atascoLine,
   heldBy,
   heldLong,
+  longWaits,
   waitingForTeam,
   type Atasco,
+  type Espera,
   type EsperaTeam,
   type HeldRow,
 } from "./src/atascos.js";
@@ -50,11 +52,17 @@ import {
   HISTORIAL_DIAS,
   HISTORIAL_MIGRATIONS,
   addSample,
+  addShadow,
+  dropShadow,
+  ranInShadow,
   addStuck,
   historyText,
   prune as pruneHistorial,
   readSamples,
+  readShadow,
   readStuck,
+  shadowReport,
+  shadowText,
   type HistorialDb,
 } from "./src/historial.js";
 import {
@@ -98,6 +106,7 @@ import {
   FALLBACK_MODEL,
   isApiErrorBody,
   isNetworkBlock,
+  isProcessKilled,
   isRefusal,
   isSessionLoss,
   isSessionLost,
@@ -147,6 +156,17 @@ import { toMeasurement, toResource } from "./src/usage-source.js";
 import { shareSessions, type SessionsIo } from "./src/sessions.js";
 import { Seats, capacityFor, isTeamSeat, seatCeiling } from "./src/seats.js";
 import { planRebalance, type RebalanceProject } from "./src/rebalance.js";
+import {
+  availableAt,
+  DEFAULT_RATES,
+  learnRates,
+  placeThread,
+  RATES_FROM_MS,
+  type BalanceAccount,
+  type BalanceDecision,
+  type Rates,
+} from "./src/balance.js";
+import { availabilityContract, availabilityMethod, type Availability } from "./src/availability-contract.js";
 import { listText, projectName, sharedWith } from "./src/ui.js";
 
 export const ENV_VAR = "CLAUDE_CONFIG_DIR";
@@ -209,6 +229,18 @@ export const REFUSAL_STORM_MAX_MS = 15 * 60_000;
  * the next turn there may fail once more after it (Astra r4 high 1).
  */
 export const LIMIT_NO_RESET_MS = 30 * 60_000;
+/** With the calculation on: how long one whose reported reset is already past does. [SUPUESTO] 5 min: a refresh. */
+const OLD_LIMIT_MS = 5 * 60_000;
+/** An account under this in every window has quota to spare: a limit there says nothing of it (see noteLimit). [SUPUESTO] */
+const ROOMY_PERCENT = 90;
+/**
+ * How long such an account is closed to the thread, the first time; twice as
+ * long at each one it meets, up to ROOMY_REST_MAX_MS. [SUPUESTO] 10 min and
+ * 6 h: a limit of the turn's own (its model, its context) is tried less and
+ * less, and never given up.
+ */
+const ROOMY_REST_MS = 10 * 60_000;
+const ROOMY_REST_MAX_MS = 6 * 60 * 60_000;
 /**
  * How long an account whose turn failed for want of a session on a machine
  * (see sessionLostAt) is no place for a project with threads there, unless
@@ -365,6 +397,22 @@ const externalHoldSchema = z.object({
   until: z.number(),
   at: z.number(),
 });
+/** The account of each thread, with the calculation on (see placedThreads). */
+const KV_THREAD_ACCOUNTS = "thread-accounts";
+const placedSchema = z.object({
+  account: z.string(),
+  projectId: z.string(),
+  lastTurnAt: z.number().nullable(),
+  movedAt: z.number().nullable(),
+});
+/** A thread idle for this long is forgotten: placed again as new, which its cold cache makes it. */
+const PLACED_FORGOTTEN_MS = 14 * 24 * 60 * 60_000;
+/** The threads whose account is kept, the latest ones: bb stores 256 KB a key, and each takes some 150 bytes. */
+const PLACED_KEPT = 1000;
+/** A turn under way with no event for this long stands still (its process may be gone): it takes no seat. */
+const SILENT_MS = 45 * 60_000;
+/** A limit's mark is taken for reset by hand when a window drops this much under what it was (caso 6, see liftMarks). */
+const RESET_DROP = 40;
 const HISTORY_LIMIT = 100;
 /** A thread as bb reports it (the SDK does not export the type by name). */
 type ThreadResponse = PluginThreadEventPayloads["thread.created"]["thread"];
@@ -539,6 +587,8 @@ const stateSchema = z.object({
   lastSwitch: switchRecordSchema.nullable(),
   /** The account the switch policy would pick now; null when none can run. */
   bestAccount: z.string().nullable(),
+  /** With balance = on, the account each thread runs on (its project's when it has none here). */
+  threadAccounts: z.record(z.string(), z.string()).optional(),
   /** Every move of a project, latest first (at most HISTORY_LIMIT). */
   history: z.array(switchRecordSchema),
   /** Per account, per window ("weekly" or a model's display name): how it stands at the pace measured. */
@@ -560,6 +610,8 @@ const stateSchema = z.object({
         external: z
           .array(z.object({ id: z.string(), until: z.number() }))
           .optional(),
+        /** Threads whose turn stands still: they hold no seat; only when there is one. */
+        parked: z.array(z.string()).optional(),
       }),
     )
     .optional(),
@@ -634,6 +686,10 @@ interface ProjectAccount {
   owned: boolean;
   /** Set by hand or inherited: never touched by this plugin. */
   external: boolean;
+  /** No variable at all reaches its turns: one on the default account needs that (see openDefault). */
+  bare: boolean;
+  /** The variable is this plugin's and hides none inherited: without it, its turns have none. */
+  removable: boolean;
 }
 
 export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
@@ -676,6 +732,21 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       description:
         "For a thread sent with a model other than the preferred one (e.g. Opus while Fable is preferred): after each turn, when the project's account is at or above this share of its session, weekly or that model's window and another account is below it, the project moves there before a turn fails. Needs the automatic choice above; no effect without a preferred model. 0 = off.",
       default: 0,
+    },
+    balance: {
+      type: "select",
+      label: "How the account of a turn is chosen",
+      description:
+        "rules: by project, with the rules below. shadow: the same, and what the single calculation would have chosen is noted (`bb claude-switcher shadow`). on: the single calculation chooses for each thread's turn, by the quota each account would lose at its reset; the reserve, room, overflow, spend-until, switch-ahead, seats-by-load and stuck-minutes settings do not count. Back to rules at any time.",
+      options: ["rules", "shadow", "on"],
+      default: "rules",
+    },
+    parkedMinutes: {
+      type: "number",
+      label: "Minutes before a thread waiting for an answer gives its seat up",
+      description:
+        "A turn stopped at a question or a permission spends nothing: after this long it no longer takes a seat of its account, till it goes on. 0 = never.",
+      default: 15,
     },
     maximumWaitHours: {
       type: "number",
@@ -933,6 +1004,101 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     bb.realtime.publish(ADVICE_CHANGED, { threadId });
   }
   let current = await settings.get();
+  /** The single calculation chooses, thread by thread (see balancedDispatch). */
+  const balancing = (): boolean => current.balance === "on" && current.autoSwitch;
+  /**
+   * With the calculation on, the account of each thread, when its last turn
+   * ended (null: one is under way or never ran) and when it last moved. bb
+   * gives it to the thread's turns (see the environment below), over its
+   * project's variable. In shadow, where the rules ran it.
+   */
+  type Placed = { account: string; projectId: string; lastTurnAt: number | null; movedAt: number | null };
+  const placedThreads = new Map<string, Placed>();
+  /**
+   * With the rules, where the calculation last had each thread: its
+   * conversation is linked into its project's account before its next turn
+   * (see bringBack). On again, it goes on from there.
+   */
+  const leftOn = new Map<string, Placed>();
+  /**
+   * Where each thread was let go to with the calculation on, till that turn
+   * ends: bb asks for its environment a moment later, whatever the setting
+   * says by then (Codex R2-004). `asked`: told only as bb asked, with no dispatch.
+   */
+  const given = new Map<string, { account: string; projectId: string; at: number; asked?: true }>();
+  /** The threads the calculation keeps waiting: asked again as a seat frees and after every refresh. */
+  const balanceHeld = new Set<string>();
+  /** What a thread spends, learned from the last day's samples (see learnFromSamples). */
+  let rates: Rates = DEFAULT_RATES;
+  /** Raised as the calculation goes on or off: what was decided before is not carried out (see balancedDispatch). */
+  let balanceEpoch = 0;
+  /** The stored accounts were read: till then none is written over them. */
+  let placedRead = false;
+  async function readPlaced(): Promise<void> {
+    if (placedRead) return;
+    const threads = z.record(z.string(), placedSchema);
+    const stored = z
+      .object({ by: z.enum(["on", "shadow"]), threads, left: threads })
+      .safeParse(await bb.storage.kv.get<unknown>(KV_THREAD_ACCOUNTS));
+    placedRead = true;
+    if (!stored.success) return;
+    const { by, threads: placed, left } = stored.data;
+    const into = (map: Map<string, Placed>, from: Record<string, Placed>) => {
+      for (const [id, p] of Object.entries(from)) if (!placedThreads.has(id) && !leftOn.has(id)) map.set(id, p);
+    };
+    if (balancing()) {
+      into(placedThreads, placed);
+      into(placedThreads, left);
+    } else {
+      // What the calculation left, also when it went off with this plugin stopped.
+      if (by === "on") into(leftOn, placed);
+      else if (current.balance === "shadow") into(placedThreads, placed);
+      into(leftOn, left);
+    }
+  }
+  await readPlaced().catch((error: unknown) =>
+    bb.log.warn(
+      `could not read the threads' accounts; read again on the next refresh: ${error instanceof Error ? error.message : String(error)}`,
+    ),
+  );
+  /** One writer per key: a write under way takes the changes made meanwhile with one more. */
+  function kvWriter(key: string, snapshot: () => unknown): () => Promise<void> {
+    let writing: Promise<void> | null = null;
+    let again = false;
+    return () => {
+      again = true;
+      writing ??= (async () => {
+        while (again) {
+          again = false;
+          try {
+            await bb.storage.kv.set(key, snapshot());
+          } catch (error) {
+            bb.log.warn(
+              `could not store ${key} (a reload forgets the last changes): ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+        writing = null;
+      })();
+      return writing;
+    };
+  }
+  const writePlaced = kvWriter(KV_THREAD_ACCOUNTS, () => {
+    const now = deps.now();
+    for (const map of [placedThreads, leftOn]) {
+      for (const [id, placed] of map)
+        if (placed.lastTurnAt !== null && now - placed.lastTurnAt > PLACED_FORGOTTEN_MS) map.delete(id);
+      const latest = [...map].sort(([, a], [, b]) => (b.lastTurnAt ?? now) - (a.lastTurnAt ?? now));
+      for (const [id] of latest.slice(PLACED_KEPT / 2)) map.delete(id);
+    }
+    return {
+      by: balancing() ? "on" : "shadow",
+      threads: Object.fromEntries(placedThreads),
+      left: Object.fromEntries(leftOn),
+    };
+  });
+  /** The threads' accounts, to storage; not over what could not be read yet. */
+  const storePlaced = (): Promise<void> => (placedRead ? writePlaced() : Promise.resolve());
   /** `spendUntil` lets Opus and Sonnet on the Max and Ultra accounts at `now` (see spendingNow). */
   const spendOpen = (now: number): boolean =>
     spendDate !== null && now < spendDate && current.opusOverflowRoom < 100;
@@ -976,7 +1142,26 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     if (next.defaultAccountName !== current.defaultAccountName)
       seatKeys.set(next.defaultAccountName, seatKey(current.defaultAccountName));
     if (next.spendUntil !== current.spendUntil) spendDate = readSpendDate(next.spendUntil);
+    const balanced = balancing();
     current = next;
+    if (balanced !== balancing()) {
+      balanceEpoch += 1;
+      const [from, to] = balanced ? [placedThreads, leftOn] : [leftOn, placedThreads];
+      for (const [id, placed] of from) to.set(id, placed);
+      from.clear();
+      balanceHeld.clear();
+      void storePlaced();
+      // The turns under way with no seat, hidden ones, take theirs now (Codex R6-001).
+      if (balancing()) {
+        for (const [id, projectId] of turnsUnderWay) if (seats.seatOf(id) === null) unseated.set(id, projectId);
+        void countUnseated();
+      }
+    }
+    // By the rules no thread has an account of its own: what is kept would be old when it is wanted.
+    else if (current.balance === "rules" && placedThreads.size > 0) {
+      placedThreads.clear();
+      void storePlaced();
+    }
     // A Map visits no key deleted before its turn: the current one may go.
     if (!next.autoSwitch) {
       switchedOffIn = ++generations;
@@ -998,6 +1183,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     now: deps.now,
     onMeasured: (name, measurement) => {
       noteSeatSample(name, measurement);
+      liftMarks(name);
       notePaceDay(name, measurement);
       noteCeiling(name);
     },
@@ -1076,7 +1262,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * seatsFollowLoad is on (see seatCeiling). Synchronous, as the seats
    * need it.
    */
-  function seatCapacity(key: string): { capacity: number; why: string | null } {
+  function seatCapacity(
+    key: string,
+    follows = !balancing() && current.seatsFollowLoad === true,
+  ): { capacity: number; why: string | null } {
     // Of the directories logged into the same account, the latest measured
     // (Codex PLAZAS-R2-004): a stale alias does not keep its seats.
     const name = namesOf(key)
@@ -1087,7 +1276,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const weeklyAbsent = usage?.weekly.absent === true;
     const sessionAbsent = usage?.session.absent === true;
     const base = capacityFor(kind, weeklyAbsent, current, sessionAbsent);
-    if (current.seatsFollowLoad !== true || usage === null || usage === undefined)
+    if (!follows || usage === null || usage === undefined)
       return { capacity: base, why: null };
     const session = settle({ ...usage, name }, deps.now()).session;
     return seatCeiling(
@@ -1476,6 +1665,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const waitingElsewhere =
       freed &&
       (heldForMove.size > 0 ||
+        balanceHeld.size > 0 ||
         Object.values(seats.snapshot()).some((s) => s.queued.length > 0));
     if (admitted.length > 0 || waitingElsewhere)
       void bb.experimental_hooks
@@ -1569,7 +1759,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     return seats.holds().find((h) => h.id === id);
   }
   /** The thread's turn ended or the thread went: its seat goes to the next in line. */
-  function releaseSeat(threadId: string, why: string): void {
+  function releaseSeat(threadId: string, why: string, unused = false): void {
     seatTitles.delete(threadId);
     seatProjects.delete(threadId);
     toldToStart.delete(threadId);
@@ -1583,7 +1773,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     bb.log.info(
       `thread ${threadId}: seat on ${seatName(key)} released (${why}); ${occupancy(key)}`,
     );
-    admitWaiting(true);
+    // Taken and left at once: asking the rest again now, two threads whose
+    // account cannot be made ready would wake each other for ever.
+    admitWaiting(!unused);
   }
   /** The thread's turn started on the seat budget `key`: its seat runs there. */
   /**
@@ -1621,7 +1813,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     await Promise.all(
       [...unseated].map(async ([threadId, projectId]) => {
         const read = await within(
-          projectAccount(projectId),
+          threadAccount(threadId, projectId),
           DISPATCH_LIMIT_MS,
           `thread ${threadId}: its project's account not read to count its seat`,
         );
@@ -1764,6 +1956,60 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const marks = limitedAt.get(name) ?? new Map<string, number>();
     marks.set(scope, Math.max(marks.get(scope) ?? until, until));
     limitedAt.set(name, marks);
+    if (!markedUse.has(name)) markedUse.set(name, { most: new Map(), weekEnds: null });
+    liftMarks(name);
+  }
+  /** Per marked account, the most each window was read at since its mark (see liftMarks). */
+  const markedUse = new Map<string, { most: Map<string, number>; weekEnds: number | null }>();
+  /**
+   * A limit's marks go once a read shows the account was reset ahead of its
+   * time (the resets given by hand, 22 to 25 December 2026): its general
+   * weekly down, and it, its session or a model's RESET_DROP points under
+   * what it was read at. Its reset's date stays the same then (measured, `history --dias 7`),
+   * so only the drop tells it. A model's window alone going down is a read
+   * that lags; and a week that ends when it was to says nothing of a
+   * session's mark (Codex R4-011). Till 0.2.57 the mark stood till the old reset, or `unblock`.
+   */
+  function liftMarks(name: string): void {
+    const marked = markedUse.get(name);
+    if (marked === undefined) return;
+    const { most } = marked;
+    const now = deps.now();
+    if (![...(limitedAt.get(name) ?? [])].some(([, end]) => now < end)) {
+      markedUse.delete(name);
+      return;
+    }
+    const usage = collector.get(name)?.usage;
+    // A window the answer lacks reads 100 %: no reading of it (Codex BAL-017).
+    if (usage === null || usage === undefined || usage.weekly.missing === true || usage.weekly.absent === true) return;
+    const windows: Array<[string, number]> = [
+      ["weekly", usage.weekly.usedPercent],
+      ...Object.entries(usage.models).flatMap(([m, w]): Array<[string, number]> =>
+        w.missing === true ? [] : [[m, w.usedPercent]],
+      ),
+      ...(usage.session.missing === true || usage.session.absent === true
+        ? []
+        : [["session", usage.session.usedPercent] as [string, number]]),
+    ];
+    if (marked.weekEnds !== null && now >= marked.weekEnds) most.clear();
+    marked.weekEnds = usage.weekly.resetsAt ?? marked.weekEnds;
+    const weekDrop = (most.get("weekly") ?? 0) - usage.weekly.usedPercent;
+    // A session ends every five hours: it tells only with the week clearly down too (Codex R5-008).
+    const reset = windows.find(
+      ([w, used]) =>
+        (most.get(w) ?? 0) - used >= RESET_DROP &&
+        (w !== "session" || weekDrop >= RESET_DROP / 4 || usage.weekly.usedPercent === 0),
+    );
+    if (reset === undefined || weekDrop <= 0) {
+      for (const [w, used] of windows) most.set(w, Math.max(most.get(w) ?? 0, used));
+      return;
+    }
+    markedUse.delete(name);
+    limitedAt.delete(name);
+    bb.log.info(
+      `account ${name}: its limit's mark lifted: ${reset[0]} was at ${Math.round(most.get(reset[0])!)} % and reads ${Math.round(reset[1])} %`,
+    );
+    askWaitingAgain(`${name} was reset`);
   }
   /**
    * Whose a usage limit on `account` is, by its read as the turn in `model`
@@ -2412,7 +2658,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   function paceFilter(background: boolean): {
     savedForUser?: (name: string) => boolean;
   } {
-    return background && current.paceHoldsBackground === true
+    return background && !balancing() && current.paceHoldsBackground === true
       ? { savedForUser }
       : {};
   }
@@ -2549,6 +2795,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       weekly.absent === true ? null : weekly.resetsAt,
     ]);
     seatSamples[name] = own;
+    const preferred = modelWindow({ name, ...m.usage }, current.preferredModel);
     toHistorial(`a sample of ${name}`, (db) =>
       addSample(db, {
         at,
@@ -2559,10 +2806,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         waiting: taken.queued.length,
         capacity: taken.capacity,
         session: session.usedPercent,
-        weekly: weekly.absent === true ? null : weekly.usedPercent,
+        // One the answer lacks reads 100 %: no reading (Codex R2-014).
+        weekly: weekly.absent === true || weekly.missing === true ? null : weekly.usedPercent,
         sessionResets: session.resetsAt,
         weeklyResets: weekly.absent === true ? null : weekly.resetsAt,
-        preferredWeekly: modelWindow({ name, ...m.usage }, current.preferredModel)?.usedPercent ?? null,
+        preferredWeekly: preferred === undefined || preferred.missing === true ? null : preferred.usedPercent,
       }),
     );
   }
@@ -2809,10 +3057,14 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     })();
   }
 
+  /** When the last measure of every account that ended began. */
+  let measuredFrom = -Infinity;
   async function refreshAll(): Promise<void> {
+    const from = deps.now();
     try {
       const found = await discover();
       await collector.collectAll(found);
+      measuredFrom = from;
       await recordSamples();
       bb.realtime.publish(CHANGED, { at: deps.now() });
     } finally {
@@ -2820,6 +3072,14 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       refreshes += 1;
       // Seats reserved for turns that never started are freed with it.
       admitWaiting();
+      if (current.balance !== "rules") learnFromSamples();
+      if (!placedRead)
+        await readPlaced().then(storePlaced, (error: unknown) =>
+          bb.log.warn(
+            `the threads' accounts not read yet: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+      if (balanceHeld.size > 0) askWaitingAgain("the accounts were read again");
       // The threads not listed since the load: counted again, or every
       // failure of a start not recorded stays nobody's (code-reviewer r2,
       // medium 2).
@@ -2905,14 +3165,30 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   async function projectAccount(projectId: string): Promise<ProjectAccount> {
     const env = await bb.sdk.projects.machineEnvironment({ projectId });
     const own = env.variables.find((v) => v.name === ENV_VAR);
-    if (own !== undefined) {
-      const name = accountFromNote(own.note);
-      if (name === null) return { account: null, owned: false, external: true };
-      const known = accounts.some((a) => a.name === name);
-      return { account: known ? name : null, owned: true, external: false };
-    }
     const inherited = env.inheritedVariables.some((v) => v.name === ENV_VAR);
-    return { account: null, owned: false, external: inherited };
+    const name = own === undefined ? null : accountFromNote(own.note);
+    const read: ProjectAccount =
+      own === undefined
+        ? { account: null, owned: false, external: inherited, bare: !inherited, removable: false }
+        : {
+            account: name !== null && accounts.some((a) => a.name === name) ? name : null,
+            owned: name !== null,
+            external: name === null,
+            bare: false,
+            removable: name !== null && !inherited,
+          };
+    lastHomes.set(projectId, read);
+    return read;
+  }
+  /** Each project's account as last read, for what cannot wait for a read or got none. */
+  const lastHomes = new Map<string, ProjectAccount>();
+  /** Where a turn of the thread runs: its own account with the calculation on, else its project's. */
+  async function threadAccount(threadId: string, projectId: string): Promise<ProjectAccount> {
+    const placed = given.get(threadId)?.account ?? (balancing() ? placedThreads.get(threadId)?.account : undefined);
+    const own = { external: false, bare: false, removable: false };
+    if (placed === current.defaultAccountName) return { account: null, owned: false, ...own };
+    if (placed !== undefined && accounts.some((a) => a.name === placed)) return { account: placed, owned: true, ...own };
+    return projectAccount(projectId);
   }
 
   /**
@@ -3126,6 +3402,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       );
       return true;
     };
+    // Decided by the rules, before the calculation came on (Codex BAL-004).
+    if (options.byHand !== true && balancing()) return false;
     // Dropped here it is no move: a sibling's start stays known.
     if (siblingHolds()) return false;
     // A move for real (another account name): counted before the write
@@ -3167,7 +3445,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           );
         if (
           options.byHand !== true &&
-          (move.writes !== mark.writes ||
+          (balancing() ||
+            move.writes !== mark.writes ||
             move.picks !== mark.picks ||
             options.stillValid?.() === false)
         ) {
@@ -3250,16 +3529,17 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * Links into the account the project moved to the Claude Code sessions
    * it lacks of the project's paths on this machine, so a thread resumed
    * there finds its conversation (src/sessions.ts). Never fails the move:
-   * whatever goes wrong is logged.
+   * whatever goes wrong is logged, and answered false.
    */
   async function shareProjectSessions(
     projectId: string,
     account: Account | null,
     toName: string,
     fromName: string | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const io = deps.sessionsIo;
-    if (io === undefined) return;
+    if (io === undefined) return true;
+    let whole = true;
     const name = projectNames.get(projectId) ?? projectId;
     const dirOf = (a: Account | null | undefined) =>
       a?.configDir ?? `${deps.accountsIo.home}/.claude`;
@@ -3289,6 +3569,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           bb.log.info(
             `sessions of ${name} shared into ${toName}: ${result.linked} linked (${projectPath})`,
           );
+        if (result.errors.length > 0) whole = false;
         if (result.errors.length > 0)
           bb.log.warn(
             `sessions of ${name} not all shared into ${toName}: ${result.errors.slice(0, 3).join("; ")}${result.errors.length > 3 ? ` (+${result.errors.length - 3} more)` : ""} (${projectPath})`,
@@ -3300,10 +3581,12 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           `sessions not shared for ${name}: path not on this machine (${elsewhere.join(", ")})`,
         );
       }
+      return whole;
     } catch (error) {
       bb.log.warn(
         `sessions of ${name} not shared into ${toName}: ${error instanceof Error ? error.message : String(error)}`,
       );
+      return false;
     }
   }
 
@@ -3391,19 +3674,24 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       defaultAccountName: current.defaultAccountName,
       preferredModel: current.preferredModel,
       autoSwitch: current.autoSwitch,
-      paceHoldsBackground: current.paceHoldsBackground === true,
+      paceHoldsBackground: current.paceHoldsBackground === true && !balancing(),
       lastSwitch:
         (await bb.storage.kv.get<SwitchRecord>(KV_LAST_SWITCH)) ?? null,
-      bestAccount: bestAccount(
-        measuredAccounts(),
-        current.preferredModel,
-        deps.now(),
-        current.preferredModel,
-        undefined,
-        undefined,
-        undefined,
-        current.reserveShare,
-      ),
+      bestAccount: balancing()
+        ? choose("", "", current.preferredModel, null).account
+        : bestAccount(
+            measuredAccounts(),
+            current.preferredModel,
+            deps.now(),
+            current.preferredModel,
+            undefined,
+            undefined,
+            undefined,
+            current.reserveShare,
+          ),
+      ...(balancing()
+        ? { threadAccounts: Object.fromEntries([...placedThreads].map(([id, p]) => [id, p.account])) }
+        : {}),
       history,
       forecasts: forecasts(),
       login: loginStatus(),
@@ -3506,8 +3794,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     try {
       await inProjectQueue(projectId, async () => {
         await discover();
-        const from = await projectAccount(projectId);
         const to = choose(findAccount);
+        const from = await projectAccount(projectId);
         await applyAccount(projectId, to, from, { byHand: true });
         applied = true;
         // The pick is the user's: nothing to come back from, also when it
@@ -3617,6 +3905,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     accounts_list: (input) => state({ shared: true, need: input?.project }),
     async accounts_refresh() {
       await refreshByHand();
+      await parkStill().catch((error: unknown) =>
+        bb.log.warn(
+          `the threads standing still were not looked for: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
       return state();
     },
     async project_set_account({ projectId, account }) {
@@ -4329,6 +4622,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * retry on the new account (see recordMove).
    */
   async function placeProject(thread: ThreadResponse): Promise<void> {
+    if (balancing()) return;
     const projectId = thread.projectId;
     // Always: picks up a changed accounts directory and prunes its measurements.
     await discover();
@@ -4698,7 +4992,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       !current.autoSwitch ||
       !aheadConfigured() ||
       thread.providerId !== CLAUDE_CODE_PROVIDER ||
-      notTheUsersThread(thread) !== null
+      notTheUsersThread(thread) !== null ||
+      balancing()
     )
       return;
     // The threshold is the thread's model's, and the turn that just ended is
@@ -4773,6 +5068,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     try {
       if (
         !current.autoSwitch ||
+        balancing() ||
         thread.providerId !== CLAUDE_CODE_PROVIDER ||
         notTheUsersThread(thread) !== null ||
         started === undefined
@@ -5076,7 +5372,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * it stays, said once per project and refresh.
    */
   async function rescueStranded(): Promise<void> {
-    if (!current.autoSwitch) return;
+    if (!current.autoSwitch || balancing()) return;
     // The models read at load first (see seedProjectModels), within a bound.
     if (
       (await within(modelsSeeded, SEED_WAIT_MS, "the projects' models")) ===
@@ -5311,6 +5607,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     blockedWaits.delete(threadId);
   }
   bb.events.on("thread.active", async ({ thread }) => {
+    shadowed.delete(thread.id);
+    balanceHeld.delete(thread.id);
     // A turn of it runs: the advice of its last failure is over, and whatever
     // it waited for (a message sent with "Send now" is never asked about).
     adviceOver(thread.id);
@@ -5325,9 +5623,16 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     }
     if (
       thread.providerId !== CLAUDE_CODE_PROVIDER ||
-      notTheUsersThread(thread) !== null
+      // With the calculation on, a hidden one takes the seat of where it was sent (Codex R5-003).
+      (notTheUsersThread(thread) !== null && !(balancing() && given.has(thread.id)))
     )
       return;
+    // Never placed by a dispatch, it is from now on where it was sent (Codex R6-003).
+    const sent = given.get(thread.id);
+    if (balancing() && sent !== undefined && !placedThreads.has(thread.id) && notTheUsersThread(thread) === null) {
+      placedThreads.set(thread.id, { account: sent.account, projectId: sent.projectId, lastTurnAt: sent.at, movedAt: null });
+      void storePlaced();
+    }
     seatProjects.set(thread.id, thread.projectId);
     // A new turn: the one of before the load, if any, is over.
     underWayAtLoad.delete(thread.id);
@@ -5361,7 +5666,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // counted by the next refresh, not uncounted for all of it (Astra
     // SEATS-R3-003).
     const read = await within(
-      projectAccount(thread.projectId),
+      threadAccount(thread.id, thread.projectId),
       DISPATCH_LIMIT_MS,
       `thread ${thread.id}: its project's account not read as its turn started`,
     );
@@ -5440,6 +5745,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // Reserved too: a turn that ended needs none (its next asks again,
     // and one that starts unannounced is counted as it starts).
     releaseSeat(thread.id, "its turn ended");
+    noteTurnEnd(thread.id);
+    roomyLimits.delete(thread.id);
+    killed.delete(thread.id);
   });
   /** The thread archived or deleted: nothing of its turns runs again, and what is kept for it goes. */
   async function threadGone({ thread }: { thread: ThreadResponse }) {
@@ -5457,13 +5765,25 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     overdueTold.delete(thread.id);
     stuckSaid.delete(thread.id);
     failedHost.delete(thread.id);
+    balanceHeld.delete(thread.id);
+    failedOn.delete(thread.id);
+    shadowed.delete(thread.id);
+    given.delete(thread.id);
+    unshared.delete(thread.id);
+    roomyLimits.delete(thread.id);
+    killed.delete(thread.id);
     // Forgotten in storage too, or the stored list only grows (Codex r8,
     // IR8-004).
     if (cancelled.delete(thread.id)) await storeCancelled(thread.id);
   }
   bb.events.on("thread.archived", threadGone);
   // Deleted (bb deletes softly): as archived (code-reviewer r5, CR-2).
-  bb.events.on("thread.deleted", threadGone);
+  bb.events.on("thread.deleted", async (event) => {
+    await threadGone(event);
+    // Archived, it may come back: where its conversation is stays known.
+    const placed = placedThreads.delete(event.thread.id);
+    if (leftOn.delete(event.thread.id) || placed) await storePlaced();
+  });
 
   bb.events.on("thread.created", async ({ thread }) => {
     const skipped =
@@ -6392,10 +6712,823 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     };
   }
 
+  // ---- One calculation per thread (balance; docs/algoritmo-2026-12-25) ---
+  /**
+   * bb asks as each session or turn of a thread starts; what it gets wins
+   * over the project's variable. The last word on where the turn runs: what
+   * this answers is what is counted.
+   */
+  bb.providers.experimental_contributeEnv(CLAUDE_CODE_PROVIDER, async ({ threadId, projectId }) => {
+    // Newer bb versions ask with no thread or project too (the models' list).
+    if (threadId == null || projectId == null) return [];
+    // Let go by the rules a moment before the calculation came on: on the
+    // seat they gave it (Codex R4-002).
+    const seat = dispatchEpoch.has(threadId) ? seats.seatOf(threadId)?.account : undefined;
+    const kept = given.get(threadId);
+    let name =
+      // Only told as bb asked, and no turn came of it: asked again, decided again.
+      (kept?.asked === true && !turnsUnderWay.has(threadId) ? undefined : kept?.account) ??
+      (balancing() ? (seat === undefined ? placedThreads.get(threadId)?.account : seatName(seat)) : undefined);
+    if (name === undefined && !balancing()) {
+      // «Send now» asks no dispatch: its conversation is brought back here (Codex R6-002).
+      if (leftOn.has(threadId))
+        await within(
+          bringBack(threadId, projectId),
+          DISPATCH_LIMIT_MS,
+          `thread ${threadId}: its conversation not brought back`,
+        );
+      return [];
+    }
+    /** Kept till the turn ends: a failure is that account's, whatever the project's is by then (Codex R5-002, R5-004). */
+    const stays = (account: string) => given.set(threadId, { account, projectId, at: deps.now(), asked: true });
+    // Not read in time: as its dispatch, a moment ago, left it.
+    const read = await within(
+      projectAccount(projectId),
+      DISPATCH_LIMIT_MS,
+      `project ${projectId}: its account not read for a turn's environment`,
+    );
+    const home = typeof read === "object" ? read.value : (lastHomes.get(projectId) ?? null);
+    const envOf = (account: string | null) => {
+      const value = accounts.find((a) => a.name === account)?.configDir ?? null;
+      return value === null
+        ? []
+        : [{ name: ENV_VAR, value, reason: `Claude Switcher: cuenta ${account} para este hilo` }];
+    };
+    /** The turn runs on another account than the one chosen: counted there. */
+    const runsOn = (account: string | null) => {
+      dispatchEpoch.delete(threadId);
+      const at = deps.now();
+      if (account === null) {
+        given.delete(threadId);
+        placedThreads.delete(threadId);
+      } else {
+        given.set(threadId, { account, projectId, at, asked: true });
+        const placed = placedThreads.get(threadId);
+        if (placed !== undefined) placed.account = account;
+      }
+      void storePlaced();
+    };
+    // A variable set outside this plugin wins, also over a thread's own
+    // account: «Send now» asks no dispatch (Codex BAL-001, R2-005).
+    if (home?.external === true) {
+      if (name !== undefined) runsOn(null);
+      return [];
+    }
+    if (accounts.length === 0) await discover();
+    if (name === undefined) {
+      // Never placed (a hidden thread, «Send now»): where its project is,
+      // unless that account cannot run it.
+      if (home === null || (home.owned && home.account === null)) return [];
+      const at = home.account ?? current.defaultAccountName;
+      const model = threadModel.get(threadId) ?? current.preferredModel;
+      const place = { account: at, lastTurnAt: null, movedAt: null, pinned: true };
+      const to = choose(threadId, projectId, model, place, closedTo(home)).account;
+      // Said, not left to the variable: bb read it before asking here, and it may be another by now (Codex R4-001).
+      if (to === null || to === at) {
+        stays(at);
+        return envOf(home.account);
+      }
+      const shared = await within(
+        shareProjectSessions(projectId, accountOrDefault(to), to, at),
+        DISPATCH_LIMIT_MS,
+        `thread ${threadId}: its sessions not shared into ${to}`,
+      );
+      if (typeof shared !== "object" || !shared.value) {
+        stays(at);
+        return envOf(home.account);
+      }
+      name = to;
+      runsOn(to);
+    }
+    if (name === current.defaultAccountName) {
+      // A variable came meanwhile (a pick by hand): nothing given here takes
+      // one away, and the turn runs where it says (Codex R3-004).
+      if (home === null || home.bare) {
+        if (balancing() && !given.has(threadId)) stays(name);
+        return [];
+      }
+      runsOn(home.account);
+      return envOf(home.account);
+    }
+    if (balancing() && !given.has(threadId)) stays(name);
+    return envOf(name);
+  });
+  /** The projects whose variable is being taken away (see openDefault). */
+  const opening = new Set<string>();
+  /** How many times each one's conversations were not all linked into the default account. */
+  const openTries = new Map<string, number>();
+  /**
+   * Opens the default account to a project's threads, which run there with
+   * no variable: this plugin's is taken away, for good. Its other threads do
+   * not need it, each has its account from here; back to the rules, the
+   * project starts from the default account, and they move it on. No
+   * dispatch waits for it.
+   */
+  function openDefault(projectId: string): void {
+    if (opening.has(projectId)) return;
+    opening.add(projectId);
+    const what = `project ${projectId}: its variable not taken away; tried again on a later turn`;
+    // Each step has its limit inside the queue: one bb never answers would
+    // keep the project's queue for good (Codex R4-004).
+    void inProjectQueue(projectId, async () => {
+      const read = await within(projectAccount(projectId), DISPATCH_LIMIT_MS, what);
+      if (typeof read !== "object" || !read.value.removable) return;
+      // The conversations of its threads that have not run since, for the
+      // rules, which would go on from the default account (Codex R4-003).
+      const to = current.defaultAccountName;
+      const shared = await within(
+        shareProjectSessions(projectId, accountOrDefault(to), to, read.value.account),
+        SESSIONS_LIMIT_MS,
+        `project ${projectId}: its sessions not shared into ${to}`,
+      );
+      // Not all there: a few tries more, then it goes on (Codex R5-005).
+      const tries = openTries.get(projectId) ?? 0;
+      if ((typeof shared !== "object" || !shared.value) && tries < SEAT_READ_WAITS) {
+        openTries.set(projectId, tries + 1);
+        return;
+      }
+      openTries.delete(projectId);
+      // Read again: it may have been set by hand while they were linked.
+      const again = await within(projectAccount(projectId), DISPATCH_LIMIT_MS, what);
+      if (typeof again !== "object" || !again.value.removable || !balancing()) return;
+      const writes = movesOf(projectId);
+      writes.envWrites += 1;
+      writes.envWriting += 1;
+      const done = await within(
+        bb.sdk.projects.deleteMachineEnvironmentVariable({ projectId, name: ENV_VAR }),
+        DISPATCH_LIMIT_MS,
+        what,
+      );
+      writes.envWrites += 1;
+      writes.envWriting -= 1;
+      projectsRead = null;
+      if (typeof done !== "object") return;
+      bb.log.info(`project ${projectId}: its variable taken away: its threads may run on ${to}`);
+      if (balanceHeld.size > 0) askWaitingAgain(`project ${projectId} may use ${to}`);
+    })
+      .catch(() => undefined)
+      .finally(() => opening.delete(projectId));
+  }
+  /**
+   * With the rules again: the thread's conversation, linked from the account
+   * the calculation had it on into its project's. False: not yet.
+   */
+  async function bringBack(threadId: string, projectId: string): Promise<boolean> {
+    const left = leftOn.get(threadId);
+    if (left === undefined) return true;
+    if (accounts.length === 0) await discover();
+    const home = await projectAccount(projectId);
+    // Its account is not among the ones found now: not known where to (Codex R3-006).
+    if (home.owned && home.account === null) return false;
+    const to = home.account ?? current.defaultAccountName;
+    if (to !== left.account && !(await shareProjectSessions(projectId, accountOrDefault(to), to, left.account)))
+      return false;
+    if (leftOn.get(threadId) === left && leftOn.delete(threadId)) void storePlaced();
+    return true;
+  }
+  function noteTurnEnd(threadId: string): void {
+    given.delete(threadId);
+    const placed = placedThreads.get(threadId);
+    if (placed === undefined) return;
+    placed.lastTurnAt = deps.now();
+    void storePlaced();
+  }
+  /** What a thread spends an hour, from the week's samples kept (see learnRates). */
+  function learnFromSamples(): void {
+    if (historial === null) return;
+    const now = deps.now();
+    try {
+      rates = learnRates(
+        readSamples(historial, now - RATES_FROM_MS).map((row) => ({
+          at: row.at,
+          account: row.account,
+          threads: row.running + (row.external ?? 0),
+          weekly: row.weekly,
+          reserved: row.preferredWeekly,
+        })),
+        (name) => measuredAccounts("").some((a) => a.name === name && a.team === true),
+        now,
+      );
+    } catch (error) {
+      bb.log.warn(
+        `what a thread spends was not learned again: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  /** Points of its 5-hour session the account spent an hour over the last half hour; null when not told. */
+  function sessionPace(name: string): number | null {
+    const from = deps.now() - 30 * 60_000;
+    const own = (seatSamples[name] ?? []).filter(([at]) => at >= from);
+    const first = own[0];
+    const last = own.at(-1);
+    if (first === undefined || last === undefined || last[0] - first[0] < 5 * 60_000 || last[5] !== first[5])
+      return null;
+    return Math.max(0, ((last[3] - first[3]) * 3_600_000) / (last[0] - first[0]));
+  }
+  /**
+   * The turns that just failed on a limit, from the failure till their
+   * account is marked: meanwhile no other turn takes the seat they leave
+   * (Codex BAL-009). By login, as the quota is.
+   */
+  const failingTurns = new Set<{ threadId: string; key: string; model: string }>();
+  /** Till when a limit of the account's login keeps it from `model`, by any name of it (Codex BAL-016); null: none does. */
+  function loginLimitedUntil(name: string, model: string): number | null {
+    const now = deps.now();
+    const ends = namesOf(seatKey(name)).flatMap((n) =>
+      [...(limitedAt.get(n) ?? [])].flatMap(([scope, end]) =>
+        (scope === "" || scope === model.toLowerCase()) && now < end ? [end] : [],
+      ),
+    );
+    return ends.length === 0 ? null : Math.max(...ends);
+  }
+  /** Every account a turn of the project in `model` may run on, but for its quota: with a login, a session and no mark. */
+  function balanceAccounts(
+    threadId: string,
+    projectId: string,
+    model: string,
+    except: (name: string) => boolean,
+  ): BalanceAccount[] {
+    const now = deps.now();
+    const measured = new Map(measuredAccounts(model).map((a) => [a.name, a]));
+    const snapshot = seats.snapshot();
+    const own = seats.seatOf(threadId)?.account;
+    return accounts.flatMap((account): BalanceAccount[] => {
+      const { name } = account;
+      const key = seatKey(name);
+      if (
+        except(name) ||
+        loggedOut(name) ||
+        refusing(name) ||
+        restsTill(threadId, name) > now ||
+        limitedUntil(name, model, projectId) !== null ||
+        loginLimitedUntil(name, model) !== null ||
+        // In another model, only a thread that is there already stays.
+        [...failingTurns].some(
+          (f) => f.key === key && (f.model === model || placedThreads.get(threadId)?.account !== name),
+        )
+      )
+        return [];
+      let usage = measured.get(name);
+      if (usage === undefined) {
+        // Read, and out by it: only the clock frees it (see unreadTeams), and
+        // then it is one not read, the last to go to (reviewer r3, 2).
+        const read = collector.get(name)?.usage ?? null;
+        const back = read === null ? now : availableAt(settle({ ...read, name }, now), model, now);
+        if (back === null || back > now) return [];
+        const none = { usedPercent: 0, resetsAt: null };
+        usage = { name, blocked: false, unknown: true, session: none, weekly: none, models: {} };
+      }
+      const s = snapshot[key];
+      const mine = own === key ? 1 : 0;
+      const taken = s === undefined ? 0 : s.running + s.reserved + (s.external?.length ?? 0);
+      // In shadow, of the seats there would be with the calculation on (Codex R5-006).
+      const free = freeSeats(name) + seatCapacity(key, false).capacity - seatCapacity(key).capacity;
+      return [
+        {
+          usage: settle(usage, now),
+          unknown: usage.unknown === true,
+          threads: Math.max(0, taken - mine),
+          // Its own seat is one whatever the rest (see placementOf).
+          // In shadow it is the one the rules just gave it.
+          free: mine === 1 ? (balancing() ? Math.max(free, 0) : free) + 1 : free,
+          sessionPace: sessionPace(name),
+        },
+      ];
+    });
+  }
+  /** The account of the thread's next turn (see placeThread): the project's, picked by hand, while it can run it. */
+  function choose(
+    threadId: string,
+    projectId: string,
+    model: string,
+    place: (Omit<Placed, "projectId"> & { pinned?: boolean }) | null = placedThreads.get(threadId) ?? null,
+    except: (name: string) => boolean = () => false,
+  ): BalanceDecision {
+    const able = balanceAccounts(threadId, projectId, model, except);
+    const context = { model, reserveModel: current.preferredModel, now: deps.now(), rates };
+    const pin = pins.get(projectId);
+    if (pin !== undefined && able.some((a) => a.usage.name === pin)) {
+      const picked = placeThread(able, { account: pin, lastTurnAt: null, movedAt: null, pinned: true }, context);
+      if (picked.account === pin) return picked;
+    }
+    // The picked account cannot take it: where the thread is counts as ever (Codex BAL-019).
+    return placeThread(able, place, context);
+  }
+  /** The first account whose quota is back for `model`, and when; `now` for one that only lacks a seat. Null: none says. */
+  function firstBack(
+    threadId: string,
+    projectId: string,
+    model: string,
+    except: (name: string) => boolean = () => false,
+  ): { account: string; at: number } | null {
+    const now = deps.now();
+    let first: { account: string; at: number } | null = null;
+    for (const { name } of accounts) {
+      if (except(name) || loggedOut(name) || refusing(name)) continue;
+      const usage = collector.get(name)?.usage;
+      if (usage === null || usage === undefined) continue;
+      const back = availableAt(settle({ ...usage, name }, now), model, now);
+      if (back === null) continue;
+      const at = Math.max(
+        back,
+        limitedUntil(name, model, projectId) ?? 0,
+        loginLimitedUntil(name, model) ?? 0,
+        restsTill(threadId, name),
+      );
+      if (first === null || at < first.at) first = { account: name, at };
+    }
+    return first;
+  }
+  /** Why no account takes the thread's turn now, and when bb asks again. */
+  function noAccount(
+    threadId: string,
+    projectId: string,
+    model: string,
+    closed: (name: string) => boolean,
+  ): { reason: string; sendAt: number } {
+    const now = deps.now();
+    const back = firstBack(threadId, projectId, model, closed);
+    const what = model === "" ? "este turno" : model;
+    const reserve = current.preferredModel;
+    const opus =
+      reserve !== "" && model.toLowerCase() === reserve.toLowerCase() && model !== FALLBACK_MODEL
+        ? choose(threadId, projectId, FALLBACK_MODEL, null, closed).account
+        : null;
+    const hint = opus === null ? "" : `. Con ${FALLBACK_MODEL} arrancaría ya en ${opus}`;
+    if (back === null)
+      return {
+        reason: `Claude Switcher: ninguna cuenta puede con ${what} ahora y ninguna dice cuándo vuelve${hint}`,
+        sendAt: now + RESERVE_RECHECK_MS,
+      };
+    if (back.at <= now)
+      return {
+        reason: `Claude Switcher: las cuentas con cuota para ${what} tienen todas las plazas ocupadas; entra en cuanto se libere una${hint}`,
+        sendAt: now + SEAT_RECHECK_MS,
+      };
+    return {
+      reason: `Claude Switcher: ninguna cuenta tiene cuota para ${what} hasta las ${isoInZone(back.at).slice(11, 16)} del ${isoInZone(back.at).slice(8, 10)}/${isoInZone(back.at).slice(5, 7)} (${back.account})${hint}`,
+      sendAt: Math.min(back.at + RESET_BUFFER_MS, now + RESERVE_RECHECK_MS),
+    };
+  }
+  /** When the thread's last turn ended, by bb's log; null when it never ran one. Unread: now, its cache may be warm. */
+  async function lastTurnEnd(threadId: string, budget: Budget): Promise<number | null> {
+    const read = await within(
+      bb.sdk.threads.events.list({ threadId, types: ["turn/completed"], order: "desc", limit: "1" }),
+      budget.limit(),
+      `thread ${threadId}: when its last turn ended was not read`,
+    );
+    return typeof read === "object" ? (read.value[0]?.createdAt ?? null) : deps.now();
+  }
+  /** Why the thread leaves `from`, for the history. */
+  function movedWhy(why: BalanceDecision["why"], from: string, to: string, model: string, projectId: string): string {
+    if (why === "stay") return "es la elegida a mano para el proyecto";
+    if (why === "best") return "su caché ya estaba fría";
+    if (why === "expiring") return `${to} va a perder cuota en su reinicio`;
+    if (why === "risk") return `${from} iba a cortar el turno (sesión o semana a punto de agotarse)`;
+    if (loggedOut(from)) return `${from} no tiene sesión iniciada`;
+    const lost = sessionLostOn(from, projectId);
+    if (lost !== null) return `${from} sin sesión en ${hostLabel(lost.host)}`;
+    if (refusing(from)) return `${from} rechazó un turno`;
+    if (limitedUntil(from, model, projectId) !== null) return `${from} dio límite de uso`;
+    return freeSeats(from) <= 0 ? `${from} tiene las plazas llenas` : `${from} no tiene cuota para ${model}`;
+  }
+  /** Before a turn starts, with the calculation on: its account, chosen and its seat taken in one step, or a wait. */
+  async function balancedDispatch(
+    ctx: MessageDispatchHookContext,
+    budget: Budget,
+  ): Promise<MessageDispatchHookDecision> {
+    const { thread } = ctx;
+    const { projectId } = thread;
+    const epoch = balanceEpoch;
+    const tick = ctx.queuedMessages.length === 0 && isCalorTick(ctx.input.text);
+    const model =
+      modelFamily(ctx.requestedExecution.model) ?? threadModel.get(thread.id) ?? current.preferredModel;
+    /** The seat this ask took: only it may give it up, not one of the same thread asked meanwhile. */
+    let taken: number | null = null;
+    const hold = (sendAt: number, reason: string): MessageDispatchHookDecision => {
+      const mine = taken === null ? !toldToStart.has(thread.id) : seatGenerations.get(thread.id) === taken;
+      if (mine && seats.seatOf(thread.id)?.state === "reserved") releaseSeat(thread.id, "its message waits", true);
+      if (tick)
+        return { action: "reject", message: `Claude Switcher: a Calor tick stays where its cache is: ${reason}` };
+      if (balancing()) balanceHeld.add(thread.id);
+      bb.log.info(`thread ${thread.id}: its message waits (${reason})`);
+      return { action: "wait", reason, sendAt };
+    };
+    const told = (): MessageDispatchHookDecision => {
+      balanceHeld.delete(thread.id);
+      seatReadWaits.delete(thread.id);
+      const seen = noteActivity(projectId);
+      threadModel.set(thread.id, model);
+      noteProjectModel(projectId, model, seen);
+      dispatchEpoch.set(thread.id, movesOf(projectId).epoch);
+      const at = deps.now();
+      toldToStart.set(thread.id, { first: toldToStart.get(thread.id)?.first ?? at, last: at });
+      return { action: "proceed" };
+    };
+    // A message, not a turn sent again: the limits of the one before are not its own (Codex R4-005).
+    // bb sends a retry at once with no queued row, as its own («system»; Codex R5-001).
+    if (!tick && ctx.initiator !== "system" && !ctx.queuedMessages.some((m) => m.payload.kind === "retry"))
+      roomyLimits.delete(thread.id);
+    if (accounts.length === 0) await within(discover(), budget.limit(), "the accounts not looked for");
+    const read = await within(
+      projectAccount(projectId),
+      budget.limit(),
+      `thread ${thread.id}: its project's account not read`,
+    );
+    const home = typeof read === "object" ? read.value : null;
+    // Set outside this plugin: not this plugin's to change, for no thread.
+    if (home?.external === true) {
+      given.delete(thread.id);
+      if (placedThreads.delete(thread.id)) void storePlaced();
+      return told();
+    }
+    // Nothing read yet: the first refresh, seconds away, asks again.
+    if (refreshes === 0 && !tick)
+      return hold(deps.now() + SEAT_RECHECK_MS, "se está leyendo el uso de las cuentas tras una recarga");
+    let place = placedThreads.get(thread.id) ?? null;
+    // Ran before, on an account not kept (archived and back, or idle for
+    // PLACED_FORGOTTEN_MS): its conversation may be on any (reviewer M7).
+    let guessed = false;
+    if (place === null) {
+      const waited = seatReadWaits.get(thread.id) ?? 0;
+      if (home === null && waited < SEAT_READ_WAITS) {
+        seatReadWaits.set(thread.id, waited + 1);
+        return hold(deps.now() + SEAT_RECHECK_MS, "la cuenta del proyecto no se ha podido leer; se vuelve a intentar");
+      }
+      const lastTurnAt = await lastTurnEnd(thread.id, budget);
+      if (lastTurnAt !== null)
+        place = {
+          account: home?.account ?? current.defaultAccountName,
+          projectId,
+          lastTurnAt,
+          movedAt: null,
+        };
+      guessed = place !== null;
+    }
+    // The setting changed while bb was read: decided again, by what it says now (Codex BAL-004).
+    if (epoch !== balanceEpoch) return hold(deps.now() + SEAT_RECHECK_MS, "ha cambiado el ajuste del reparto");
+    // From here to the seat nothing is awaited: two dispatches never choose
+    // on the same count.
+    admitWaiting();
+    const from = place?.account ?? null;
+    const closed = closedTo(home);
+    const wanted =
+      home?.removable === true && !tick && choose(thread.id, projectId, model, place).account === current.defaultAccountName;
+    if (wanted) openDefault(projectId);
+    for (let tries = 0; ; tries += 1) {
+      const now = deps.now();
+      const { account: to, why } = choose(thread.id, projectId, model, place, closed);
+      if (to === null) {
+        if (wanted)
+          return hold(
+            now + SEAT_RECHECK_MS,
+            `se está preparando ${current.defaultAccountName} para este proyecto; ninguna otra puede`,
+          );
+        const none = noAccount(thread.id, projectId, model, closed);
+        return hold(none.sendAt, none.reason);
+      }
+      const moved = from !== null && from !== to;
+      if (tick && moved) return hold(now, `it would move from ${from} to ${to}`);
+      seatProjects.set(thread.id, projectId);
+      // A cancellation of an earlier message still looking at the queue
+      // leaves this one's seat alone (Astra SEATS-R4-003, Codex BAL-011).
+      taken = (seatGenerations.get(thread.id) ?? 0) + 1;
+      seatGenerations.set(thread.id, taken);
+      if (!reserveSeat(thread.id, seatKey(to), now)) {
+        // Someone queued there by the rules, before the calculation came on.
+        releaseSeat(thread.id, "its message waits");
+        return hold(now + SEAT_RECHECK_MS, `${to} tiene las plazas ocupadas`);
+      }
+      // Its conversation first, for the account it goes to (see
+      // applyAccount). Not there yet, asked again a few times from where it
+      // was; then it goes, as a project's move does: a turn without its
+      // conversation fails and says so, one held for good does not.
+      if (moved || guessed || unshared.has(thread.id)) {
+        const shared = await within(
+          shareProjectSessions(
+            projectId,
+            accountOrDefault(to),
+            to,
+            guessed || from === current.defaultAccountName ? null : from,
+          ),
+          budget.limit(),
+          `thread ${thread.id}: its sessions not shared into ${to}`,
+        );
+        if (epoch !== balanceEpoch) return hold(deps.now() + SEAT_RECHECK_MS, "ha cambiado el ajuste del reparto");
+        if (seatGenerations.get(thread.id) !== taken) return hold(deps.now() + SEAT_RECHECK_MS, "se ha vuelto a preguntar por él");
+        if (typeof shared === "object" && shared.value) unshared.delete(thread.id);
+        else {
+          const waited = seatReadWaits.get(thread.id) ?? 0;
+          // Held for it once: later turns try again and go (reviewer r3, 7).
+          const holds = unshared.get(thread.id) !== false && waited < SEAT_READ_WAITS;
+          unshared.set(thread.id, holds);
+          if (holds) {
+            seatReadWaits.set(thread.id, waited + 1);
+            return hold(deps.now() + SEAT_RECHECK_MS, `se está llevando la conversación a ${to}`);
+          }
+        }
+        // Out meanwhile (another turn's limit, a login lost): chosen again
+        // (Codex R2-002). A few times: then its own failure tells.
+        const able = balanceAccounts(thread.id, projectId, model, closed).find((a) => a.usage.name === to);
+        if (tries < 3 && (able === undefined || !isUsable(able.usage) || !canRunModel(able.usage, model))) {
+          releaseSeat(thread.id, `${to} went out meanwhile`, true);
+          continue;
+        }
+      }
+      placedThreads.set(thread.id, {
+        account: to,
+        projectId,
+        lastTurnAt: now,
+        movedAt: moved ? now : (place?.movedAt ?? null),
+      });
+      given.set(thread.id, { account: to, projectId, at: deps.now() });
+      void storePlaced();
+      if (moved) {
+        const reason = `Hilo movido a ${to}: ${movedWhy(why, from, to, model, projectId)}`;
+        bb.log.info(`thread ${thread.id}: ${reason} (desde ${from})`);
+        void addHistory({ at: now, threadId: thread.id, projectId, from, to, reason });
+      }
+      return told();
+    }
+  }
+  /** The threads whose conversation was not all linked where they run: tried again before their next turn (Codex R2-010). True: held till it is. */
+  const unshared = new Map<string, boolean>();
+  /** The accounts closed to a project's threads: the default one while a variable, its own or inherited, reaches them. */
+  function closedTo(home: ProjectAccount | null): (name: string) => boolean {
+    return (name) => name === current.defaultAccountName && home?.bare !== true;
+  }
+  /**
+   * A turn failed on a limit, a refusal or a session lost, with the
+   * calculation on: its account is marked, and the turn sent again at once.
+   * Its dispatch chooses the account, or waits; so however many threads fail
+   * on an account, each leaves it once.
+   */
+  async function balancedFailure(
+    event: PluginTurnFailedEvent,
+    projectId: string,
+    /** Where that very turn ran, read as it failed: its next attempt may be placed by now (Codex R2-001). Null: not known. */
+    ranOn: string | null,
+    model: string,
+    /** When it failed: a read of the accounts begun since tells. */
+    failedAt: number,
+    /** Left in error: judged by the refresh, whatever its attempt. */
+    stuck = false,
+  ): Promise<void> {
+    if ((await projectAccount(projectId)).external) {
+      bb.log.info(
+        `thread ${event.threadId}: no switch (${ENV_VAR} on project ${projectId} was set outside this plugin)`,
+      );
+      return;
+    }
+    // One read of the accounts for all that fail together.
+    if (!isRefusal(event) && measuredFrom < failedAt) await measureForStart();
+    if (ranOn === null) {
+      if (!stuck && event.attemptNumber >= MAX_ATTEMPTS) return;
+    } else if (isRefusal(event)) {
+      if (!stuck && !markRefused(ranOn, failedAt, event, model)) {
+        await networkBlocked(event, projectId, refusalSeen.get(event.threadId)?.host ?? "");
+        return;
+      }
+    } else noteLimit(event, ranOn, model, failedAt);
+    if (!balancing()) return;
+    const why = ranOn === null ? "no se sabe en qué cuenta corrió" : movedWhy("out", ranOn, "", model, projectId);
+    bb.log.info(`thread ${event.threadId}: its turn failed (${why}); sent again, on the account chosen then`);
+    await retryTurn(event, `Se reintenta ya en la mejor cuenta: ${why}`, undefined, stuck);
+  }
+  /**
+   * The logins where each thread's turns met a limit though they had quota
+   * to spare, and till when each is closed to that thread, and to it alone:
+   * the read may lag, and the others find out by themselves. `met`: how
+   * many since its last turn that went well or its last message.
+   */
+  const roomyLimits = new Map<string, { met: number; till: Map<string, number> }>();
+  /** Till when a limit of the thread's own keeps it from the account; 0: none does. */
+  const restsTill = (threadId: string, name: string): number =>
+    roomyLimits.get(threadId)?.till.get(seatKey(name)) ?? 0;
+  /**
+   * Notes the limit the turn failed on: a mark on its account, for every
+   * thread; or, on one read since with quota to spare and with no reset of
+   * its own reported, a rest for this thread alone, longer each time. So one
+   * whose limit is its own (a model or a context the plan does not cover)
+   * goes round the accounts ever more slowly, and is never left for good.
+   */
+  function noteLimit(event: PluginTurnFailedEvent, ranOn: string, model: string, failedAt: number): void {
+    const now = deps.now();
+    const reads = measuredAccounts(model);
+    const read = reads.find((a) => a.name === ranOn);
+    // Of this account: a pass that failed for it keeps the read of before (Codex R4-009).
+    const observedAt = collector.get(ranOn)?.observedAt ?? null;
+    const reset = reportedFreeAt(event);
+    const roomy =
+      read !== undefined &&
+      read.unknown !== true &&
+      observedAt !== null &&
+      observedAt >= failedAt &&
+      now - observedAt <= OLD_LIMIT_MS &&
+      !(reset !== null && reset > now && resetOfAccount(read, reset, now, observedAt)) &&
+      [read.session, read.weekly, modelWindow(read, model)].every((w) => w === undefined || w.usedPercent < ROOMY_PERCENT);
+    if (!roomy) {
+      const { scope, until } = markFailedLimit(event, ranOn, model, now, reads);
+      // An old report repeated: its reset is past, and keeps nothing out (Codex R2-011).
+      if (until <= now) markLimited(ranOn, scope, now + OLD_LIMIT_MS);
+      return;
+    }
+    const own = roomyLimits.get(event.threadId) ?? { met: 0, till: new Map<string, number>() };
+    const rest = Math.min(ROOMY_REST_MS * 2 ** own.met, ROOMY_REST_MAX_MS);
+    own.met += 1;
+    own.till.set(seatKey(ranOn), now + rest);
+    roomyLimits.set(event.threadId, own);
+    bb.log.warn(
+      `thread ${event.threadId}: its turn met a usage limit on ${ranOn}, which has quota to spare: not there again for ${Math.round(rest / 60_000)} min (${own.met} so far)`,
+    );
+  }
+  /** The threads whose turn was sent once more for that, till one goes well: an earlier attempt may have met a limit (Codex R6-007). */
+  const killed = new Set<string>();
+  /** Its process was killed: once more, a minute later, wherever it is placed then. */
+  async function retryKilled(event: PluginTurnFailedEvent): Promise<void> {
+    killed.add(event.threadId);
+    bb.log.info(`thread ${event.threadId}: its process was killed; its turn is sent once more`);
+    await retryTurn(event, "Se reintenta: el proceso del turno murió", deps.now() + 60_000);
+  }
+  /**
+   * The running turns that stand still give their seat up, and take it back
+   * as they go on (Aitor 2026-12-25: «que lo puedan soltar también dentro
+   * del switcher cuando pase ya un tiempo»): one stopped at a question for
+   * parkedMinutes, or with no event at all for SILENT_MS.
+   */
+  let parkedSinceLoad = false;
+  async function parkStill(): Promise<void> {
+    const limit = current.parkedMinutes * 60_000;
+    const now = deps.now();
+    if (!(limit > 0)) {
+      // Turned off: those that stand still take their seats again.
+      for (const { threadId } of seats.oldTurns(now, Infinity)) seats.unpark(threadId, now);
+      return;
+    }
+    // Counted since a load, a turn is as old as its last event says (Codex R3-021).
+    const old = new Set(seats.oldTurns(now, Math.min(limit, SILENT_MS)).map(({ threadId }) => threadId));
+    const running = seats
+      .oldTurns(now, 0)
+      .filter(
+        ({ threadId }) =>
+          turnsUnderWay.has(threadId) &&
+          (old.has(threadId) || (!parkedSinceLoad && underWayAtLoad.has(threadId))),
+      );
+    parkedSinceLoad ||= seatsReady;
+    if (running.length === 0) return;
+    // Each read has its limit, and one that fails leaves its thread as it is
+    // (Codex BAL-012).
+    const quiet = await Promise.all(
+      running.map(async (turn) => {
+        const read = await within(
+          bb.sdk.threads.events.list({ threadId: turn.threadId, order: "desc", limit: "1" }),
+          STUCK_READ_LIMIT_MS,
+          `thread ${turn.threadId}: its latest event not read`,
+        );
+        const last = typeof read === "object" ? read.value[0] : undefined;
+        return { ...turn, ms: last === undefined ? null : now - last.createdAt };
+      }),
+    );
+    let asking: ReadonlySet<string> | null = new Set();
+    if (quiet.some(({ ms }) => ms !== null && ms >= limit)) {
+      const read = await within(claudeThreads(), STUCK_READ_LIMIT_MS, "the threads that wait for an answer not read");
+      asking =
+        typeof read === "object" ? new Set(read.value.filter((t) => t.hasPendingInteraction).map((t) => t.id)) : null;
+    }
+    let freed = false;
+    for (const { threadId, turn, ms } of quiet) {
+      // Another turn of it since: its reads say nothing of that one (Codex BAL-014).
+      if (ms === null || seats.turnOf(threadId) !== turn) continue;
+      // Not told whether it asks: as it was (Codex R2-015).
+      if (asking === null && ms >= limit && ms < SILENT_MS) continue;
+      const still = (ms >= limit && asking?.has(threadId) === true) || ms >= SILENT_MS;
+      const key = still ? seats.park(threadId) : seats.unpark(threadId, now);
+      if (key === null) continue;
+      if (still) freed = true;
+      bb.log.info(
+        `thread ${threadId}: ${still ? `its turn stands still (${asking?.has(threadId) === true ? "waiting for an answer" : "no event"}); its seat on ${seatName(key)} is free` : `its turn goes on; it takes its seat on ${seatName(key)} again`}; ${occupancy(key)}`,
+      );
+    }
+    if (freed) admitWaiting(true);
+  }
+  /** Every message of a Claude thread that has waited STUCK_WAIT_MS or more, whoever holds it and with or without an account free. */
+  async function esperas(): Promise<Espera[] | null> {
+    const read = await within(
+      (async () => {
+        const long = longWaits(await bb.sdk.threads.queue.list(), waitSince, deps.now());
+        if (long.length === 0) return long;
+        const claude = new Set((await claudeThreads()).map((t) => t.id));
+        return long.filter((e) => claude.has(e.hilo));
+      })(),
+      STUCK_READ_LIMIT_MS,
+      "the messages that wait could not be read",
+    );
+    return typeof read === "object" ? read.value : null;
+  }
+  /** The threads whose message is noted in shadow and has not started, with its row: asked about again, it is the same turn (Codex BAL-021). */
+  const shadowed = new Map<string, number>();
+  /** In shadow: where the rules sent the turn and where the calculation would have, noted; nothing changes. */
+  function noteShadow(ctx: MessageDispatchHookContext, decision: MessageDispatchHookDecision): void {
+    const { thread } = ctx;
+    if (
+      ctx.attempt !== "start-turn" ||
+      !current.autoSwitch ||
+      decision.action === "reject" ||
+      TURN_UNDER_WAY.has(thread.status) ||
+      thread.providerId !== CLAUDE_CODE_PROVIDER ||
+      notTheUsersThread(thread) !== null
+    )
+      return;
+    try {
+      const now = deps.now();
+      const model =
+        modelFamily(ctx.requestedExecution.model) ?? threadModel.get(thread.id) ?? current.preferredModel;
+      const place = placedThreads.get(thread.id) ?? null;
+      // As it would be with the calculation on: the default one, once its variable could go (Codex R4-012).
+      const home = lastHomes.get(thread.projectId) ?? null;
+      const { account, why } = choose(thread.id, thread.projectId, model, place, (name) =>
+        home?.removable === true ? false : closedTo(home)(name),
+      );
+      const held = seats.seatOf(thread.id)?.account;
+      const ruled = decision.action === "proceed" && held !== undefined ? seatName(held) : null;
+      // Let through with no seat: not this plugin's to place.
+      if (decision.action === "proceed" && ruled === null) return;
+      if (ruled !== null) {
+        placedThreads.set(thread.id, {
+          account: ruled,
+          projectId: thread.projectId,
+          lastTurnAt: now,
+          movedAt: place !== null && place.account !== ruled ? now : (place?.movedAt ?? null),
+        });
+        void storePlaced();
+      }
+      toHistorial("a turn in shadow", (db) => {
+        const row = shadowed.get(thread.id);
+        if (row === undefined)
+          shadowed.set(thread.id, addShadow(db, { at: now, thread: thread.id, model, held: ruled === null ? 1 : 0, rules: ruled, chosen: account, why }));
+        // Held first, it goes now: where to.
+        else if (ruled !== null) ranInShadow(db, row, ruled);
+      });
+    } catch (error) {
+      bb.log.warn(
+        `thread ${thread.id}: not noted in shadow: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  /** bb's provider-retry asks, as a turn fails on a limit, whether another attempt can run and when. */
+  bb.rpc.register(
+    availabilityContract,
+    {
+      async [availabilityMethod]({ threadId, requestId }): Promise<Availability> {
+        if (!balancing()) return { kind: "not-routed" };
+        const thread = await bb.sdk.threads.get({ threadId });
+        if (thread.providerId !== CLAUDE_CODE_PROVIDER || notTheUsersThread(thread) !== null)
+          return { kind: "not-routed" };
+        const { projectId } = thread;
+        const home = await projectAccount(projectId);
+        if (home.external) return { kind: "not-routed" };
+        // The failed turn's own model: the thread, or the project, may have sent another since.
+        const model =
+          (await loggedTurn(threadId, { requestId, attemptNumber: 1 })).model ??
+          threadModel.get(threadId) ??
+          current.preferredModel;
+        if (!balancing()) return { kind: "not-routed" };
+        // As a dispatch would wait: nothing counted or read yet, its failure
+        // still judged (Codex R3-010) or its conversation on the way (R3-014).
+        if (
+          !seatsReady ||
+          refreshes === 0 ||
+          unshared.get(threadId) === true ||
+          [...failingTurns].some((f) => f.threadId === threadId)
+        )
+          return { kind: "blocked", retryAt: deps.now() + SEAT_RECHECK_MS };
+        // The one it failed on is not judged by its read, which lags; by any name of its login.
+        const last = failedOn.get(threadId);
+        const failed = last?.requestId === requestId ? last.account : placedThreads.get(threadId)?.account;
+        const same = (name: string) => failed !== undefined && seatKey(name) === seatKey(failed);
+        const closed = closedTo(home);
+        const out = (name: string) => same(name) || closed(name);
+        if (choose(threadId, projectId, model, null, out).account !== null) return { kind: "ready" };
+        // Its own reset may come first; «now» from it is that lagging read.
+        const any = firstBack(threadId, projectId, model, closed);
+        const back = any !== null && any.at > deps.now() ? any : (firstBack(threadId, projectId, model, out) ?? any);
+        if (back !== null) return { kind: "blocked", retryAt: Math.ceil(Math.max(back.at, deps.now() + SEAT_RECHECK_MS)) };
+        return {
+          kind: "unavailable",
+          reason: accounts.every((a) => loggedOut(a.name)) ? "authentication" : "reset-unknown",
+        };
+      },
+    },
+    { experimental_discoverable: true, experimental_description: "Whether another Claude account can run the failed turn." },
+  );
+
   bb.experimental_hooks.on("message.dispatch", async (ctx) => {
     let decision: Awaited<ReturnType<typeof dispatchDecision>>;
     try {
       decision = await dispatchDecision(ctx);
+      // Placed by the rules: what the calculation gave its last turn is over.
+      if (ctx.attempt === "start-turn" && !balancing()) given.delete(ctx.thread.id);
+      if (current.balance === "shadow") noteShadow(ctx, decision);
     } finally {
       // The move this dispatch made stops holding its project once its
       // write has ended too (see heldMoves).
@@ -6460,7 +7593,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       let account: string;
       if (queued !== undefined) account = seatName(queued);
       else {
-        const read = await projectAccount(known.projectId);
+        const read = await threadAccount(held.threadId, known.projectId);
         if (read.external) continue;
         account = read.account ?? current.defaultAccountName;
       }
@@ -6545,6 +7678,26 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         reason: "Claude Switcher: seats are being counted after a reload",
         sendAt: deps.now() + SEATS_COUNTING_WAIT_MS,
       };
+    }
+    if (balancing() && ctx.attempt === "start-turn") return balancedDispatch(ctx, budget);
+    // The calculation went off since its last turn: its conversation first
+    // (Codex BAL-005). A few asks at most: a turn without it beats one held
+    // for good.
+    if (leftOn.has(thread.id) && ctx.attempt === "start-turn") {
+      const waited = seatReadWaits.get(thread.id) ?? 0;
+      const back = await within(
+        bringBack(thread.id, thread.projectId),
+        budget.limit(),
+        `thread ${thread.id}: its conversation not brought back`,
+      );
+      if ((typeof back !== "object" || !back.value) && waited < SEAT_READ_WAITS) {
+        seatReadWaits.set(thread.id, waited + 1);
+        return {
+          action: "wait",
+          reason: "Claude Switcher: se está trayendo la conversación a la cuenta del proyecto",
+          sendAt: deps.now() + SEAT_RECHECK_MS,
+        };
+      }
     }
     const model = modelFamily(ctx.requestedExecution.model);
     // A tick that may be refused: refused, it never happened, and its model
@@ -7002,7 +8155,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       bb.log.warn(`${prefix}; every retry spent, left in error for the rescue`);
       return;
     }
-    const on = (await projectAccount(projectId)).account ?? current.defaultAccountName;
+    const on = (await threadAccount(event.threadId, projectId)).account ?? current.defaultAccountName;
     const sendAt = deps.now() + NETWORK_BLOCK_RETRY_MS;
     await retryTurn(
       event,
@@ -7026,6 +8179,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     judgedIn: number,
     /** The thread is background work (see isBackground). */
     background: boolean,
+    /** With the calculation on: the account its dispatch gave it. */
+    placedOn: string | null,
+    failedAt: number,
   ): Promise<void> {
     // Before any shortcut below marks or moves: every refusal judged on its
     // failure comes through here, and a network block is nobody's
@@ -7064,6 +8220,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const logged = await loggedTurn(event.threadId, event);
     const model =
       logged.model ?? threadModel.get(event.threadId) ?? current.preferredModel;
+    if (balancing()) {
+      await balancedFailure(event, projectId, placedOn ?? started ?? null, model, failedAt);
+      return;
+    }
     const turn = { requestId: event.requestId, chain: logged.chain };
     const recent = recentSwitches.get(projectId);
     // Where the project is now: a leftover follows the recorded move only
@@ -7231,7 +8391,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const asked = waitAsked.get(threadId);
     // A message let out by maximumWaitHours and cancelled before it started
     // leaves no way out to the next one (Astra r4 medium 4).
-    if (asked === undefined && !overdueTold.has(threadId)) return;
+    // Let go here and held by another plugin: its row in shadow goes too (Codex R5-007).
+    if (asked === undefined && !overdueTold.has(threadId) && !shadowed.has(threadId)) return;
     const rows = await within(
       bb.sdk.threads.queuedMessages.list({ threadId }),
       DISPATCH_LIMIT_MS,
@@ -7239,6 +8400,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     );
     if (typeof rows !== "object" || rows.value.length > 0) return;
     if (waitAsked.get(threadId) !== asked) return;
+    // It never ran: not one of the turns compared (Codex R6-006).
+    const row = shadowed.get(threadId);
+    if (row !== undefined && shadowed.delete(threadId))
+      toHistorial("a cancelled turn in shadow", (db) => dropShadow(db, row));
+    balanceHeld.delete(threadId);
     forgetWait(threadId);
     overdueTold.delete(threadId);
   }
@@ -7251,7 +8417,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    */
   async function leaveSeatQueue(threadId: string): Promise<void> {
     const seat = seats.seatOf(threadId);
-    if (seat?.state === "running") return;
+    if (seat?.state === "running" || seat?.state === "parked") return;
     if (seat === null && seats.position(threadId) === null) return;
     const generation = seatGenerations.get(threadId);
     const rows = await within(
@@ -7332,6 +8498,53 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         `thread ${threadId}: the cancellations by hand could not be stored (a restart would read the list as it was): ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+  }
+
+  /** The usage limit the provider told on `failedOn`, marked (see limitedAt). `accounts`: the ones judged, for its scope. */
+  function markFailedLimit(
+    event: PluginTurnFailedEvent,
+    failedOn: string,
+    model: string,
+    now: number,
+    accounts: readonly AccountUsage[],
+  ): { scope: string; until: number; proven: boolean } {
+    const blamed = accounts.find((a) => a.name === failedOn);
+    const scope = limitScope(blamed, model, now)?.toLowerCase() ?? "";
+    let until = reportedFreeAt(event);
+    // A reset that is none of the account's windows as read is no proof
+    // the account is out till then: a failure judged on the wrong account
+    // kept it from every model for days (culpa tras recarga, 2026-11-11).
+    // Unread, the report stands as before. Nor is a second 429 with the
+    // same reset: two threads of a project fail alike (code-reviewer r2,
+    // medium 1).
+    // ponytail: an account truly out whose read lacks the window its 429
+    // reports gets a 30-min mark and one failed turn every 30 min, each
+    // with this warning; a reading with that window would close it.
+    // Only a reset still ahead: one that passed while the accounts were
+    // read is the account back, and marks it no further (a mark ending in
+    // the past keeps nothing out; a longer one stands; Codex Astra r2
+    // RESET-001). Checked on the account's cached read, a destination or
+    // not: one left out of the destinations (its read failing, a full
+    // window reset since) still has the windows that tell (Codex Astra r3
+    // RESET-003).
+    const cached = collector.get(failedOn);
+    const read = cached?.usage == null ? undefined : { name: failedOn, ...cached.usage };
+    if (
+      until !== null &&
+      until > now &&
+      read !== undefined &&
+      read.unknown !== true &&
+      !resetOfAccount(read, until, now, cached?.observedAt ?? undefined)
+    ) {
+      bb.log.warn(
+        `account ${failedOn}: the reset its 429 reported (${isoInZone(until)}) matches none of its windows as read; marked for ${LIMIT_NO_RESET_MS / 60_000} min only`,
+      );
+      until = null;
+    }
+    const marked = until ?? now + LIMIT_NO_RESET_MS;
+    markLimited(failedOn, scope, marked);
+    // `proven`: the reset reported is ahead, and one of the account's as read.
+    return { scope, until: marked, proven: until !== null && until > now && read !== undefined && read.unknown !== true };
   }
 
   /**
@@ -7431,40 +8644,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // that (refusalBack), which a limit's mark would outlast (Codex Astra r1
     // NET-001).
     if (!stuck && failedOn !== null && !refusal) {
-      const blamed = input.accounts.find((a) => a.name === failedOn);
-      const scope = limitScope(blamed, model, now)?.toLowerCase() ?? "";
-      let until = reportedFreeAt(event);
-      // A reset that is none of the account's windows as read is no proof
-      // the account is out till then: a failure judged on the wrong account
-      // kept it from every model for days (culpa tras recarga, 2026-11-11).
-      // Unread, the report stands as before. Nor is a second 429 with the
-      // same reset: two threads of a project fail alike (code-reviewer r2,
-      // medium 1).
-      // ponytail: an account truly out whose read lacks the window its 429
-      // reports gets a 30-min mark and one failed turn every 30 min, each
-      // with this warning; a reading with that window would close it.
-      // Only a reset still ahead: one that passed while the accounts were
-      // read is the account back, and marks it no further (a mark ending in
-      // the past keeps nothing out; a longer one stands; Codex Astra r2
-      // RESET-001). Checked on the account's cached read, a destination or
-      // not: one left out of the destinations (its read failing, a full
-      // window reset since) still has the windows that tell (Codex Astra r3
-      // RESET-003).
-      const cached = collector.get(failedOn);
-      const read = cached?.usage == null ? undefined : { name: failedOn, ...cached.usage };
-      if (
-        until !== null &&
-        until > now &&
-        read !== undefined &&
-        read.unknown !== true &&
-        !resetOfAccount(read, until, now, cached?.observedAt ?? undefined)
-      ) {
-        bb.log.warn(
-          `account ${failedOn}: the reset its 429 reported (${isoInZone(until)}) matches none of its windows as read; marked for ${LIMIT_NO_RESET_MS / 60_000} min only`,
-        );
-        until = null;
-      }
-      markLimited(failedOn, scope, until ?? now + LIMIT_NO_RESET_MS);
+      markFailedLimit(event, failedOn, model, now, input.accounts);
     }
     // No Fable on any account, and an account with Opus: the thread is told
     // to switch (D3), whatever the decision's reason, naming where the
@@ -7649,6 +8829,31 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   }
 
   bb.events.on("turn.failed", async (event) => {
+    // Both read before anything is awaited: its next attempt may be placed
+    // elsewhere while this one is judged (Codex R2-001).
+    const failedAt = deps.now();
+    // Where bb was told it runs first: one never placed («Send now») has only that (Codex R4-008).
+    const ranOn = balancing()
+      ? (given.get(event.threadId)?.account ?? placedThreads.get(event.threadId)?.account ?? null)
+      : null;
+    const failing =
+      ranOn === null || event.errorInfo?.category !== "rate-limit"
+        ? null
+        : { threadId: event.threadId, key: seatKey(ranOn), model: threadModel.get(event.threadId) ?? current.preferredModel };
+    if (failing !== null) failingTurns.add(failing);
+    if (ranOn !== null) failedOn.set(event.threadId, { requestId: event.requestId, account: ranOn });
+    try {
+      await turnFailed(event, ranOn, failedAt);
+    } finally {
+      if (failing !== null) {
+        failingTurns.delete(failing);
+        if (balanceHeld.size > 0) askWaitingAgain("a failed turn was judged");
+      }
+    }
+  });
+  /** Where each thread's last failed turn ran: its retry may have been placed elsewhere by the time bb asks (reviewer M10). */
+  const failedOn = new Map<string, { requestId: string; account: string }>();
+  async function turnFailed(event: PluginTurnFailedEvent, placedOn: string | null, failedAt: number): Promise<void> {
     // Where its turn started, read now and forgotten whatever comes of the
     // failure: a failure declined below ends the turn as well, with no
     // `thread.idle` (Codex IR13-001, code-reviewer r13).
@@ -7664,9 +8869,19 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     forgetStart(event.threadId);
     turnsUnderWay.delete(event.threadId);
     releaseSeat(event.threadId, "its turn failed");
+    noteTurnEnd(event.threadId);
     if (!current.autoSwitch) return;
     // Pure guards first: another provider's limit must not query every account.
-    const declined = declineReason(event);
+    // With the calculation on, each failure marks its account and the next
+    // attempt goes elsewhere: the attempts are not counted (Codex BAL-008).
+    let declined = declineReason(balancing() ? { ...event, attemptNumber: 1 } : event);
+    // Nor is bb's report of the limit needed, missing or of an earlier turn:
+    // the accounts are read, and the turn goes elsewhere (Codex R3-011).
+    const unreported = balancing() && declined === "no-rate-limit-state";
+    if (unreported) {
+      declined = null;
+      event = { ...event, rateLimits: null };
+    }
     // bb announces a turn refused for want of a session with no errorInfo:
     // its text in bb's log tells (sin-login 2026-11-10). Whatever the
     // attempt, as a refusal (see declineReason): its retries in the same
@@ -7682,7 +8897,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const skipped =
       notTheUsersThread(thread) ??
       // A limit names its provider; a refusal only has the thread's.
-      ((isRefusal(event) || mayBeLost) && thread.providerId !== CLAUDE_CODE_PROVIDER
+      ((isRefusal(event) || mayBeLost || unreported) && thread.providerId !== CLAUDE_CODE_PROVIDER
         ? `refusal of provider ${thread.providerId}`
         : null);
     if (skipped !== null) {
@@ -7692,6 +8907,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     let failed = event;
     if (mayBeLost) {
       const text = await failureText(event.threadId, event.requestId);
+      if (text !== null && isProcessKilled(text) && (event.attemptNumber === 1 || !killed.has(event.threadId))) {
+        await retryKilled(event);
+        return;
+      }
       if (text === null || !isSessionLoss(text)) {
         bb.log.debug(`thread ${event.threadId}: ignored (${declined})`);
         return;
@@ -7730,6 +8949,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           started,
           judgedIn,
           isBackground(thread),
+          placedOn,
+          failedAt,
         ),
       );
     } catch (error) {
@@ -7742,7 +8963,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     } finally {
       if (seen !== undefined && refusalSeen.get(event.threadId) === seen) refusalSeen.delete(event.threadId);
     }
-  });
+  }
 
   // ---- A wait another account can end sooner -----------------------------
   /**
@@ -7857,6 +9078,28 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     }
   }
 
+  /** Every Claude Code thread, hidden ones too (they run on the project's account all the same), of one project or of all. */
+  async function claudeThreads(projectId?: string): Promise<ListedThread[]> {
+    const found: ListedThread[] = [];
+    const PAGE = 200;
+    for (let offset = 0; ; offset += PAGE) {
+      const page = await bb.sdk.threads.list({
+        archived: false,
+        includeHidden: true,
+        ...(projectId === undefined ? {} : { projectId }),
+        limit: PAGE,
+        offset,
+      });
+      found.push(
+        ...page.filter(
+          (t) =>
+            t.providerId === CLAUDE_CODE_PROVIDER && (projectId === undefined || t.projectId === projectId),
+        ),
+      );
+      if (page.length < PAGE) return found;
+    }
+  }
+
   /** The thread's failure as bb logged it, judged as a failure would be. */
   async function rescueThread(thread: ListedThread): Promise<void> {
     const threadId = thread.id;
@@ -7882,6 +9125,14 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const declined = declineReason(failure, true);
     if (declined !== null) {
       bb.log.debug(`thread ${threadId}: left in error (${declined})`);
+      return;
+    }
+    if (balancing()) {
+      // Failed long ago, the reads tell by now; just now, they may lag its 429.
+      const placed = placedThreads.get(threadId);
+      const recent = placed?.lastTurnAt != null && deps.now() - placed.lastTurnAt <= maxReadAgeMs();
+      const ranOn = recent && !isRefusal(failure) ? placed.account : null;
+      await balancedFailure(failure, thread.projectId, ranOn, turn.model ?? current.preferredModel, -Infinity, true);
       return;
     }
     const before = moveMark(thread.projectId);
@@ -8068,6 +9319,15 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // The model the retry runs with: bb copies the failed turn's.
     const model =
       modelFamily(row.model) ?? turn.model ?? current.preferredModel;
+    if (balancing()) {
+      if ((await projectAccount(projectId)).external) return;
+      // Only what waits for quota: a service that is down keeps its own pace (reviewer r3, 3).
+      if ((await loggedFailure(threadId, turn))?.errorInfo?.category !== "rate-limit") return;
+      const to = choose(threadId, projectId, model).account;
+      if (to !== null)
+        await releaseWait(threadId, projectId, wait, turn.requestId, `Se reintenta ya: ${to} puede con el turno`);
+      return;
+    }
     // Read last: nothing is awaited between this read and the move below.
     const before = moveMark(projectId);
     const from = await projectAccount(projectId);
@@ -8297,6 +9557,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             `the turns not counted as they started were not counted: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
+        await parkStill().catch((error: unknown) =>
+          bb.log.warn(
+            `the threads standing still were not looked for: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
         try {
           await revisitWaits();
         } catch (error) {
@@ -8329,6 +9594,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * its prompt cache. Applied only with `apply`; each move in the history.
    */
   async function rebalance(apply: boolean) {
+    if (balancing())
+      throw new PluginCliError(
+        "El cálculo único está encendido: cada hilo elige su cuenta y no hay proyectos que repartir.",
+        { code: "balance_on" },
+      );
     await discover();
     const now = deps.now();
     const report = await health();
@@ -8345,29 +9615,6 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         };
       });
     const s = await state();
-    // Every Claude Code thread, hidden ones too (they run on the project's
-    // account all the same), of one project or of all.
-    const claudeThreads = async (projectId?: string) => {
-      const found: ListedThread[] = [];
-      const PAGE = 200;
-      for (let offset = 0; ; offset += PAGE) {
-        const page = await bb.sdk.threads.list({
-          archived: false,
-          includeHidden: true,
-          ...(projectId === undefined ? {} : { projectId }),
-          limit: PAGE,
-          offset,
-        });
-        found.push(
-          ...page.filter(
-            (t) =>
-              t.providerId === CLAUDE_CODE_PROVIDER &&
-              (projectId === undefined || t.projectId === projectId),
-          ),
-        );
-        if (page.length < PAGE) return found;
-      }
-    };
     const atWork = (t: ListedThread, at: number) =>
       TURN_UNDER_WAY.has(t.status) ||
       t.status === "error" ||
@@ -8538,6 +9785,23 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         cuenta: a.name,
         puntosPorHora: Math.round(spendRate(a, open) * 100) / 100,
       })),
+      // balance: what the single calculation says of each model, on or in shadow.
+      ...(current.balance === "rules"
+        ? {}
+        : {
+            calculo: Object.fromEntries(
+              [...new Set([model, ...(current.preferredModel === "" ? [] : [current.preferredModel])])].map((m) => [
+                m,
+                choose("", "", m, null).scores.map((s) => ({
+                  cuenta: s.account,
+                  tramo: { spare: "sobra", tight: "justa", risky: "arriesgada" }[s.tier],
+                  hilos: s.threads,
+                  hilosQueLaGastan: Math.round(s.needed * 10) / 10,
+                  horas: Math.round(s.hours * 10) / 10,
+                })),
+              ]),
+            ),
+          }),
     };
   }
   function spendText(out: ReturnType<typeof spendPreview>): string {
@@ -8549,6 +9813,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         : `gasto: ${out.gasto.activo ? "abierto" : "cerrado"}, fecha ${out.gasto.hasta}`,
       `${out.modelo}, con el gasto apagado: ${out.apagado.join(" > ") || "ninguna cuenta"}`,
       `${out.modelo}, con el gasto abierto: ${out.encendido.map((a) => `${a.cuenta} (${a.puntosPorHora} puntos/h)`).join(" > ") || "ninguna cuenta"}`,
+      ...Object.entries(out.calculo ?? {}).map(
+        ([m, order]) =>
+          `cálculo, ${m}: ${order.map((s) => `${s.cuenta} (${s.tramo}; ${s.hilos} hilos, harían falta ${s.hilosQueLaGastan} para gastarla en ${s.horas} h)`).join(" > ") || "ninguna cuenta"}`,
+      ),
       "",
     ].join("\n");
   }
@@ -8565,6 +9833,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       .filter((at): at is number => at !== null);
     return healthReport({
       atascos: await atascos(),
+      esperas: await esperas(),
+      balance: current.balance as "rules" | "shadow" | "on",
       esperandoTeam: await esperandoTeam(),
       sinSesion: sessionMarks(),
       limites: limitMarks(),
@@ -8581,7 +9851,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       // gastaAntes and semanalPorGastar per Team seat (0.2.55).
       now,
       dayStartHour: dayHour(),
-      holdsBackground: current.paceHoldsBackground === true,
+      holdsBackground: current.paceHoldsBackground === true && !balancing(),
       accounts: accounts.map((account) => {
         const m = collector.get(account.name);
         const usage =
@@ -8665,6 +9935,24 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
               stdout: options.json
                 ? `${JSON.stringify(report, null, 2)}\n`
                 : healthText(report),
+            };
+          },
+        }),
+        shadow: cliCommand({
+          summary:
+            "With balance = shadow: the turns of the last hours, where the rules ran each and where the single calculation would have",
+          options: {
+            hours: { type: "string", description: "How many hours back (default 24)" },
+            json: JSON_OPTION,
+          },
+          async run({ options }) {
+            const hours = Number(options.hours ?? 24);
+            if (!(hours > 0)) throw new PluginCliError(`--hours "${options.hours}" is not a number of hours.`, { code: "bad_hours" });
+            const rows = historial === null ? [] : readShadow(historial, deps.now() - hours * 3_600_000);
+            const out = shadowReport(rows);
+            return {
+              exitCode: 0,
+              stdout: options.json ? `${JSON.stringify(out, null, 2)}\n` : shadowText(out, hours),
             };
           },
         }),
@@ -8982,7 +10270,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             const lines: string[] = [];
             for (const [name, a] of Object.entries(taken))
               lines.push(
-                `${name}\tseats ${a.running + a.reserved + (a.external?.length ?? 0)}/${a.capacity === 0 ? "no limit" : a.capacity} (${a.running} running, ${a.reserved} reserved${a.external === undefined ? "" : `, ${a.external.length} held outside bb: ${a.external.map((e) => `${e.id} until ${isoInZone(e.until)}`).join(", ")}`})\t${a.queued.length} waiting`,
+                `${name}\tseats ${a.running + a.reserved + (a.external?.length ?? 0)}/${a.capacity === 0 ? "no limit" : a.capacity} (${a.running} running, ${a.reserved} reserved${a.parked === undefined ? "" : `, ${a.parked.length} standing still, not counted`}${a.external === undefined ? "" : `, ${a.external.length} held outside bb: ${a.external.map((e) => `${e.id} until ${isoInZone(e.until)}`).join(", ")}`})\t${a.queued.length} waiting`,
               );
             if (stuck === null)
               lines.push("", "The queue could not be read: stuck threads unknown.");
@@ -9239,7 +10527,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             TURN_UNDER_WAY.has(t.status),
         );
         underWay.push(...claude);
-        running.push(...claude.filter((t) => notTheUsersThread(t) === null));
+        running.push(...claude.filter((t) => balancing() || notTheUsersThread(t) === null));
         for (const t of page) noteLatestThread(latest, t);
         if (page.length < PAGE) break;
       }
@@ -9276,7 +10564,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       // holds up no other (Astra SEATS-R2-001).
       await Promise.all(
         running.map(async (t) => {
-          const at = await reads.get(t.projectId)!;
+          const at =
+            balancing() && placedThreads.has(t.id)
+              ? await threadAccount(t.id, t.projectId)
+              : await reads.get(t.projectId)!;
           // Where its turn started, when stored and still an account found:
           // its project may have moved since (limpieza 2026-11-06, n.º 86).
           // Stored by name before its login was known: the name's key now

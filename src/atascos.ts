@@ -121,3 +121,52 @@ export function waitingForTeam(
     .sort((a, b) => a.since - b.since)
     .map(({ hilo, modelo, minutos }) => ({ hilo, modelo, minutos }));
 }
+
+/** A message that has waited STUCK_WAIT_MS or more, whatever for. */
+export interface Espera {
+  hilo: string;
+  modelo: string | null;
+  minutos: number;
+  /** Who holds it: a plugin's id, or bb ("time": a retry with its hour, "queue": anything else). */
+  quien: string;
+  /** What it says it waits for, when its holder said. */
+  motivo?: string;
+}
+
+/**
+ * Every message bb's queue holds for STUCK_WAIT_MS or more, longest first:
+ * also those with no other account free, those another plugin holds and the
+ * retries with an hour, which `heldLong` leaves out (Aitor 2026-12-25: «no
+ * quiero que se queden hilos colgados»). `since`: when this plugin began to
+ * hold each thread, for its oldest message (the one it replaced is older).
+ */
+export function longWaits(
+  rows: readonly (HeldRow & {
+    createdAt: number;
+    waitingOn?: { kind: string; pluginId?: string; reason?: string } | null;
+  })[],
+  since: ReadonlyMap<string, number>,
+  now: number,
+): Espera[] {
+  const seen = new Set<string>();
+  return [...rows]
+    .filter((row) => row.failureReason !== "Thread is archived")
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .flatMap((row): Espera[] => {
+      const held = seen.has(row.threadId) ? undefined : since.get(row.threadId);
+      seen.add(row.threadId);
+      const minutos = Math.floor((now - Math.min(row.createdAt, held ?? row.createdAt)) / 60_000);
+      if (minutos * 60_000 < STUCK_WAIT_MS) return [];
+      const on = row.waitingOn;
+      return [
+        {
+          hilo: row.threadId,
+          modelo: row.model ?? null,
+          minutos,
+          quien: on?.kind === "plugin" ? (on.pluginId ?? "plugin") : on?.kind === "time" ? "time" : "queue",
+          ...(on?.reason === undefined ? {} : { motivo: on.reason }),
+        },
+      ];
+    })
+    .sort((a, b) => b.minutos - a.minutos || (a.hilo < b.hilo ? -1 : 1));
+}

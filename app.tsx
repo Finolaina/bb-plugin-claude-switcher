@@ -899,6 +899,7 @@ function ThreadAccount({
   if (claudeThread !== threadId) return null;
   return (
     <ThreadAccountMenu
+      threadId={threadId}
       projectId={projectId}
       isCompactViewport={isCompactViewport}
     />
@@ -928,11 +929,13 @@ export function ThreadAccountCard({ row, forecast }: { row: PanelRow; forecast: 
 }
 
 function ThreadAccountMenu({
+  threadId,
   projectId,
   isCompactViewport,
   newThread = false,
   focusComposer,
 }: {
+  threadId?: string;
   projectId: string;
   isCompactViewport: boolean;
   /** Puts the caret back in the draft once the menu closes. */
@@ -967,9 +970,11 @@ function ThreadAccountMenu({
   }, [missing, projectId, readProject, failedReads]);
   if (state === null) return null;
   const now = Date.now();
-  const status = headerStatus(state, projectId, now);
+  const status = headerStatus(state, projectId, now, threadId);
   if (status === null) return null;
   const name = status.account ?? "unknown account";
+  // The menu picks for the project, whatever account this thread runs on.
+  const picked = headerStatus(state, projectId, now)?.account ?? null;
   // The thread's account as design B says it: its state, what is left, when it is back.
   const own = state.accounts.find((a) => a.name === status.account);
   const row = own === undefined ? null : rowOf(state, own, lang, now);
@@ -1081,17 +1086,17 @@ function ThreadAccountMenu({
               <DropdownMenuItem
                 key={account.name}
                 role="menuitemradio"
-                aria-checked={account.name === status.account}
+                aria-checked={account.name === picked}
                 disabled={busy}
                 onSelect={() => {
                   if (
                     !busy &&
-                    picksOnSelect(account.name, status.account, newThread)
+                    picksOnSelect(account.name, picked, newThread)
                   )
                     setProjectAccount(projectId, toValue(account.name));
                 }}
               >
-                {account.name === status.account ? (
+                {account.name === picked ? (
                   <Icon name="Check" className="size-4 shrink-0" />
                 ) : (
                   <span aria-hidden className="size-4 shrink-0" />

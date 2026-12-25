@@ -6,6 +6,44 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
+### Añadido
+
+- **`balance`: un solo cálculo elige la cuenta de cada hilo.** Aitor,
+  2026-12-25: «no sé si en vez de poner estas reglas puedes poner como un
+  algoritmo». Cuenta cuántos hilos harían falta para gastar cada cuenta antes
+  de su reinicio: con menos, va a perder cuota y pasa delante la que antes se
+  reinicia; con más, va detrás; si la sesión o la semana cortarían el turno,
+  va la última. Tres posiciones: `rules` (por defecto, lo de la 0.2.57),
+  `shadow` (igual, y apunta lo que elegiría el cálculo) y `on`. Fórmula,
+  decisiones y simulación: `docs/algoritmo-2026-12-25/`.
+- Con `balance` en `on`, la cuenta es de cada hilo y no del proyecto: dos
+  hilos de un proyecto pueden correr a la vez en dos cuentas.
+- Un hilo parado suelta su plaza: 15 min con una pregunta abierta
+  (`parkedMinutes`) o 45 sin ningún evento. La recupera al moverse. `seats`
+  los enseña aparte.
+- `health`: campo `esperas`, todo mensaje que lleva 10 min o más esperando,
+  lo retenga quien lo retenga y haya o no otra cuenta libre; y `balance`.
+- `bb claude-switcher shadow [--hours N] [--json]`; `spend` enseña el orden
+  del cálculo.
+- Contesta a `provider-retry` de bb (`provider-retry.v1.availability`) si otro
+  intento puede correr, y cuándo.
+
+### Arreglado (con cualquier `balance`)
+
+- Una marca de límite se quita cuando una lectura enseña que la cuenta se
+  reinició antes de tiempo; antes duraba hasta la fecha vieja.
+- «OAuth session expired and could not be refreshed» se lee como sesión
+  perdida: el hilo cambia de cuenta.
+- Un turno cuyo proceso murió (SIGKILL, SIGTERM) se reintenta una vez.
+
+### Vuelta atrás
+
+- `bb plugin config claude-switcher set balance rules`. Vuelve a mandar la cuenta del proyecto, y la conversación de
+  cada hilo va con él en su siguiente turno. Los proyectos cuyo hilo usó la cuenta por defecto ya no tienen variable:
+  siguen desde ella y las reglas los reparten (`rebalance --apply`, de una vez).
+
 ## [0.2.57] - 2026-12-22
 
 ### Añadido
