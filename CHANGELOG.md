@@ -6,6 +6,15 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-25
+
+### Arreglado
+
+- Un hilo que cambia de cuenta sale al momento cuando todas comparten la
+  carpeta de conversaciones: ya no se miran una a una las carpetas del
+  proyecto. En la primera hora con `balance` en `on`, el único hilo que se
+  movió esperó 90 s por eso, con el servidor cargado y 27 carpetas.
+
 ## [0.3.1] - 2026-12-25
 
 ### Arreglado

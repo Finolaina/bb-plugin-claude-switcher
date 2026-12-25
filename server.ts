@@ -153,7 +153,7 @@ import {
   usageSourceRpcContract,
 } from "./src/usage-source-contract.js";
 import { toMeasurement, toResource } from "./src/usage-source.js";
-import { shareSessions, type SessionsIo } from "./src/sessions.js";
+import { oneProjectsFolder, shareSessions, type SessionsIo } from "./src/sessions.js";
 import { Seats, capacityFor, isTeamSeat, seatCeiling } from "./src/seats.js";
 import { planRebalance, type RebalanceProject } from "./src/rebalance.js";
 import {
@@ -3597,6 +3597,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         ...(left === undefined ? [] : [dirOf(left)]),
         ...accounts.map(dirOf),
       ];
+      if (await oneProjectsFolder({ target, sources, io })) return true;
       const environments = await bb.sdk.environments.list({ projectId });
       const paths = [
         ...new Set(

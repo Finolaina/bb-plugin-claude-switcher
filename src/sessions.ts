@@ -73,6 +73,28 @@ async function resolved(
 }
 
 /**
+ * Whether every source's `projects/` already is the target's: no project has
+ * anything to link then, and none of its folders needs a look (a project of
+ * 27, on a loaded server, took longer than a dispatch waits: 2026-12-25).
+ * False too when one could not be read: shareSessions tells of it.
+ */
+export async function oneProjectsFolder({
+  target,
+  sources,
+  io,
+}: {
+  target: string;
+  sources: readonly string[];
+  io: SessionsIo;
+}): Promise<boolean> {
+  const errors: string[] = [];
+  const [at, ...from] = await Promise.all(
+    [target, ...new Set(sources)].map((dir) => resolved(io, `${dir}/projects`, errors)),
+  );
+  return errors.length === 0 && at != null && from.every((path) => path === null || path === at);
+}
+
+/**
  * Links into `target`'s sessions of the project every session (and its
  * folder) one of `sources` has and the target lacks. `sources` are config
  * dirs, in order of preference: the first that has a session gives it. A
