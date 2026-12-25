@@ -26195,7 +26195,7 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
   type Kv = { get(k: string): Promise<unknown> };
   const kvIn = (h: unknown) => (h as { bb: { storage: { kv: Kv } } }).bb.storage.kv;
   /** `loaded`: before the first refresh. */
-  async function start(uses: Uses = USES, options: HostOptions = {}, loaded: (kv: Kv) => void = () => {}) {
+  async function start(uses: Uses = USES, options: HostOptions = {}, loaded: (kv: Kv, files: Record<string, string>) => void = () => {}) {
     let clock = NOW;
     const now: Uses = { ...uses };
     const h = await host(
@@ -26212,7 +26212,7 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       h.files[`${ACCOUNTS}/${name}/.claude.json`] = JSON.stringify({
         oauthAccount: { accountUuid: `uuid-${name}`, emailAddress: `${name}@example.com`, organizationType: type },
       });
-    loaded(kvIn(h));
+    loaded(kvIn(h), h.files as Record<string, string>);
     await h.harness.behavior.callRpc("accounts_refresh", null);
     // A turn this plugin asked to retry comes as bb sends it; anything else, as a message.
     const gone = new Map<string, number>();
@@ -27813,5 +27813,91 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     t.use("spare", usage(null, 100, 3));
     await t.refresh();
     expect(await t.envOf("thr-a")).not.toEqual(dir("spare"));
+  });
+
+  // ---- The fifth check (Codex Astra r8; 2026-12-25)
+
+  it("«Send now» with a variable set outside since takes no seat where the thread was (R8-001)", async () => {
+    const t = await start();
+    await t.send("thr-a");
+    await t.envOf("thr-a");
+    await t.active("thr-a");
+    expect((await t.seatsOf()).spare.running).toBe(1);
+    await t.idle("thr-a");
+    t.h.env.set("proj-1", [VAR("a mano")]);
+    expect(await t.envOf("thr-a")).toEqual([]);
+    await t.active("thr-a");
+    expect(Object.values(await t.seatsOf()).map((s) => (s as { running: number }).running).filter((n) => n > 0)).toEqual([]);
+  });
+
+  it("where a hidden turn started is kept over a reload, in shadow and with the calculation on (R8-002)", async () => {
+    const hidden = { threads: { "thr-hidden": { status: "active", visibility: "hidden" } as Partial<ThreadResponse> } };
+    const before = await start(USES, atWork({ settings: { balance: "shadow" } }));
+    await before.active("thr-hidden", "proj-1", { visibility: "hidden" });
+    const kept = await kvOf(before, "hidden-turns");
+    expect(kept).toEqual({ "thr-hidden": "work" });
+    await before.idle("thr-hidden");
+    await settled();
+    expect(await kvOf(before, "hidden-turns")).toEqual({});
+    before.h.harness.dispose();
+    for (const balance of ["shadow", "on"] as const) {
+      // Its project is on spare by now.
+      const t = await start(USES, {
+        ...hidden,
+        presetEnv: { "proj-1": [VAR(ownNote("spare"))] },
+        kvPreset: { "hidden-turns": { ...(kept as object), "thr-gone": "work" } },
+        settings: { balance },
+      });
+      await settled();
+      expect(await kvOf(t, "hidden-turns")).toEqual(kept);
+      if (balance === "shadow") {
+        expect((await t.seatsOf()).work?.running ?? 0).toBe(0);
+        await t.h.harness.behavior.setSettings({ balance: "on" });
+        await settled();
+      }
+      const seats = await t.seatsOf();
+      expect([balance, seats.work?.running ?? 0, seats.spare?.running ?? 0]).toEqual([balance, 1, 0]);
+      t.h.harness.dispose();
+    }
+  });
+
+  it("a message let go that another plugin kept back is decided again once its seat is given up (R8-003)", async () => {
+    const t = await start();
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    t.use("spare", usage(null, 100, 3));
+    await t.refresh();
+    // Its seat still held: as decided. Given up: as it is now.
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    expect(await t.send("thr-b")).toEqual({ action: "proceed" });
+    const now = await t.envOf("thr-b");
+    const u = await start();
+    expect(await u.send("thr-a")).toEqual({ action: "proceed" });
+    u.use("spare", usage(null, 100, 3));
+    u.at(2 * 60_000);
+    await u.refresh();
+    await settled();
+    expect(now).not.toEqual(dir("spare"));
+    expect(await u.envOf("thr-a")).toEqual(now);
+  });
+
+  it("a thread's own rest on an account outlives the look that finds its login (R8-005)", async () => {
+    const file = `${ACCOUNTS}/work/.claude.json`;
+    let known = "";
+    const t = await start({ ...USES, work: usage(40, 20, 90) }, {}, (_kv, files) => {
+      known = files[file]!;
+      files[file] = JSON.stringify({ oauthAccount: { emailAddress: "work@example.com", organizationType: "claude_team" } });
+    });
+    await t.h.harness.behavior.runCli(["use", "proj-1", "work"]);
+    await t.send("thread-1");
+    await t.active("thread-1");
+    expect(Object.keys(await t.seatsOf())).toContain("work");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1"));
+    await settled();
+    t.h.files[file] = known;
+    await t.refresh();
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).not.toEqual(dir("work"));
+    await t.send("thr-b");
+    expect(await t.envOf("thr-b")).toEqual(dir("work"));
   });
 });

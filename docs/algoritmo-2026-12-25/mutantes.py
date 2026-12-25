@@ -78,7 +78,7 @@ MUTANTES = [
     # Los de la tercera ronda (r3): nadie repone variables y el límite con cuota de sobra es de cada hilo.
     ("cuenta por hilo", V, "    return envOf(name);\n  });", "    return [];\n  });"),
     ("el que ya salió conserva su cuenta", V, "!turnsUnderWay.has(threadId) ? undefined : kept?.account) ??", "!turnsUnderWay.has(threadId) ? undefined : undefined) ??"),
-    ("la puesta fuera gana al hilo", V, "    if (home?.external === true) {\n      if (name !== undefined) runsOn(null);", "    if (false) {\n      if (name !== undefined) runsOn(null);"),
+    ("la puesta fuera gana al hilo", V, "if (home?.external === true) {\n      // Also", "if (false) {\n      // Also"),
     ("la variable que llega manda", V, "      runsOn(home.account);\n      return envOf(home.account);", "      return envOf(home.account);"),
     ("y se cuenta allí", V, "      dispatchEpoch.delete(threadId);\n      const at = deps.now();\n      if (account === null)", "      const at = deps.now();\n      if (account === null)"),
     ("el oculto sale de donde no puede", V, "if (to === null || to === at) return there();", "if (to !== undefined) return there();"),
@@ -114,7 +114,7 @@ MUTANTES = [
     ("el reintento en cola tampoco", V, ' && !ctx.queuedMessages.some((m) => m.payload.kind === "retry"))', ")"),
     ("la plaza de las reglas se apunta", V, "    if (balancing() && !given.has(threadId)) stays(name);\n    return envOf(name);", "    return envOf(name);"),
     ("el que se queda en su proyecto se apunta", V, "        stays(account ?? at);\n", ""),
-    ("lo preguntado sin turno se decide otra vez", V, "kept?.asked === true && !turnsUnderWay.has(threadId) ? undefined", "false ? undefined"),
+    ("lo preguntado sin turno se decide otra vez", V, "(kept?.asked === true || (balancing()", "(false || (balancing()"),
     ("el oculto ocupa plaza", V, "&& !(balancing() && given.has(thread.id)))", ")"),
     ("y tras recargar", V, "claude.filter((t) => balancing() || notTheUsersThread(t) === null)", "claude.filter((t) => notTheUsersThread(t) === null)"),
     ("sin enlazar todo, la variable espera", V, '(typeof shared !== "object" || !shared.value) && tries < SEAT_READ_WAITS', "false"),
@@ -147,6 +147,14 @@ MUTANTES = [
     ("la semana que acaba a su hora no levanta nada", V, "if (marked.weekEnds !== null && now >= marked.weekEnds) most.clear();", ""),
     ("la sombra cierra lo que cerraría", V, "home?.removable === true ? false : closedTo(home)(name),", "home === null && name === '',"),
     ("vuelve cuando acaba su descanso", V, "        restsTill(threadId, name),\n      );", "      );"),
+    ("variable de fuera quita el sitio de antes (R8-001)", V, "if (name !== undefined || before !== undefined) runsOn(null);", "if (name !== undefined) runsOn(null);"),
+    ("el oculto se guarda (R8-002)", V, "hiddenOn.set(thread.id, account);\n            void storeHidden();", "hiddenOn.set(thread.id, account);"),
+    ("el oculto se recupera (R8-002)", V, "Object.entries(stored.data)) hiddenOn.set(id, account);", "Object.entries(stored.data)) void id, account;"),
+    ("el oculto acabado se olvida (R8-002)", V, "for (const id of hiddenOn.keys()) if (!turnsUnderWay.has(id)) forgetHidden(id);", ""),
+    ("el oculto cuenta al recargar encendido (R8-002)", V, "startedBefore.get(t.id) ?? hiddenOn.get(t.id)", "startedBefore.get(t.id)"),
+    ("sin plaza se decide otra vez (R8-003)", V, "(balancing() && seats.seatOf(threadId) === null));", "false);"),
+    ("con plaza vale lo decidido (R8-003)", V, "(balancing() && seats.seatOf(threadId) === null));", "balancing());"),
+    ("el descanso sigue al login (R8-005)", V, "till.set(a.accountUuid, Math.max(rest, till.get(a.accountUuid) ?? 0));", ""),
 ]
 
 
