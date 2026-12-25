@@ -8,7 +8,12 @@ Encargo de Aitor, 2026-12-25 (hilo thr_2a857hgswg → thr_f7xp6ksfbt). Plan, dec
 - [x] Revisión en marcha fino: tres rondas (Codex Astra y code-reviewer) y la verificación de sus arreglos; todo lo grave, arreglado con su prueba y su mutante. Lo que queda, en `FALLOS-CONOCIDOS.md`.
 - [x] `main` (PR #14, 0be3e2b), etiqueta `v0.3.0` e instalación en `rules` el 2026-12-25 a las 13:47 (`bb plugin list`); los ajustes de antes, iguales. Rango del plugin: `^0.3.0`.
 - [x] 0.3.1 en `main` (PR #15, 3eb64b9), etiqueta `v0.3.1` e instalada el 2026-12-25 a las 14:45. Última verificación (Codex Astra r8, tope de la marcha fino, 8 de 8): 2 high, 4 medium y 1 low; los high y 2 medium, arreglados con prueba y mutante; el resto, en `FALLOS-CONOCIDOS.md`. Contador de esperas contra la cola real: 11 y 11, sin los hilos archivados (cuenta nuestra).
-- [ ] Encender `on`: decisión pedida a Fable (hilo thr_2a857hgswg, 2026-12-25), por el tope de rondas.
+- [ ] Encender `on`: decisión de Fable (hilo thr_2a857hgswg, 2026-12-25 15:05, R-4): encender hoy ~17:00 y rediseñar después.
+  - [x] Sus dos dudas, miradas en el código: si bb no da la lista de turnos, la reconstrucción falla antes de olvidar nada (prueba nueva); la plaza se toma siempre antes de fijar la cuenta del hilo, y si caducó, ya no hay ninguna reservada que contradecir (prueba R8-003).
+  - [x] Guardia `auto_xhy7nwwd6a0` (cada 10 min, en el servidor de bb, temporal): cuadra las plazas con la cuenta real de cada proceso y vuelve a `rules` sola. Registro: `~/Desarrollo/_wt/tmp/thr_f7xp6ksfbt/guardia/guardia-balance.log` en el NUC. En sombra cuadró: 33 turnos, 0 descuadres.
+  - [ ] 16:55: sombra con más de 3 h y 0 esperas nuevas → `balance on` → cuadre inmediato → en la primera hora, `rules` y otra vez `on` → a la hora, `seatsTeam` 7 si no hubo cortes de más en las Team.
+  - [ ] 26-dic: a cuánto llegó mariscal a las 11:00 frente a lo que proyectaban las reglas; quitar la guardia; decir si `spendUntil` y `opusOverflowRoom` pintan algo con `on`.
+- [ ] Rediseño (otra pieza, otra revisión): un único apunte por turno, escrito al arrancar y guardado, como única fuente del recuento de plazas; hoy sale de cinco sitios (`given`, `placedThreads`, `hiddenOn`, `running-seats`, la cuenta del proyecto) y L-044 se ha reabierto en cuatro rondas. Plan de una página a Fable antes de construir.
 - [ ] Sombra encendida el 2026-12-25 a las 13:49 (`bb claude-switcher shadow`). Unas horas → segunda mirada → `balance on` y `seatsTeam` 7 → vuelta atrás probada → tabla con las primeras horas reales.
 - [ ] Más adelante, con `on` asentado: quitar las reglas de la 0.2.57 y sus ajustes (`src/policy.ts`, `src/switch.ts`).
 
