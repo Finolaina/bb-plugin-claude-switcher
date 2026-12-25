@@ -11,7 +11,9 @@ Encargo de Aitor, 2026-12-25 (hilo thr_2a857hgswg → thr_f7xp6ksfbt). Plan, dec
 - [ ] Encender `on`: decisión de Fable (hilo thr_2a857hgswg, 2026-12-25 15:05, R-4): encender hoy ~17:00 y rediseñar después.
   - [x] Sus dos dudas, miradas en el código: si bb no da la lista de turnos, la reconstrucción falla antes de olvidar nada (prueba nueva); la plaza se toma siempre antes de fijar la cuenta del hilo, y si caducó, ya no hay ninguna reservada que contradecir (prueba R8-003).
   - [x] Guardia `auto_xhy7nwwd6a0` (cada 10 min, en el servidor de bb, temporal): cuadra las plazas con la cuenta real de cada proceso y vuelve a `rules` sola. Registro: `~/Desarrollo/_wt/tmp/thr_f7xp6ksfbt/guardia/guardia-balance.log` en el NUC. En sombra cuadró: 33 turnos, 0 descuadres.
-  - [ ] 16:55: sombra con más de 3 h y 0 esperas nuevas → `balance on` → cuadre inmediato → en la primera hora, `rules` y otra vez `on` → a la hora, `seatsTeam` 7 si no hubo cortes de más en las Team.
+  - [x] `balance on` el 2026-12-25 a las 16:57, con 3 h de sombra (128 turnos, 31 irían a otra cuenta, 0 esperas nuevas). Cuadre al momento: 31 turnos, 0 descuadres. Vuelta atrás probada: `rules` 17:03:06 y `on` 17:03:43, 0 descuadres en las dos.
+  - [ ] `bb panel decision` rechazó apuntarlo (rc 3, «toca dinero»): sin apuntar; lo cubren el encargo de Aitor y la decisión de Fable. Decirlo en el cierre.
+  - [ ] 18:05: `seatsTeam` 7 si no hubo cortes de más en las Team.
   - [ ] 26-dic: a cuánto llegó mariscal a las 11:00 frente a lo que proyectaban las reglas; quitar la guardia; decir si `spendUntil` y `opusOverflowRoom` pintan algo con `on`.
 - [ ] Rediseño (otra pieza, otra revisión): un único apunte por turno, escrito al arrancar y guardado, como única fuente del recuento de plazas; hoy sale de cinco sitios (`given`, `placedThreads`, `hiddenOn`, `running-seats`, la cuenta del proyecto) y L-044 se ha reabierto en cuatro rondas. Plan de una página a Fable antes de construir.
 - [ ] Sombra encendida el 2026-12-25 a las 13:49 (`bb claude-switcher shadow`). Unas horas → segunda mirada → `balance on` y `seatsTeam` 7 → vuelta atrás probada → tabla con las primeras horas reales.
