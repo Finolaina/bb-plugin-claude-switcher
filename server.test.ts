@@ -26649,6 +26649,16 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       ["thr-old", 131],
       ["thr-a", 11],
     ]);
+    // One written for a later hour is not held up; a retry with its hour is (0.3.1).
+    for (const [id, kind] of [["thr-later", "inline"], ["thr-retry", "retry"]] as const) {
+      t.h.queued.push({ id, threadId: "thr-old", payload: { kind }, sendAt: NOW + 5 * HOUR, waitingOn: { kind: "time" }, createdAt: NOW - HOUR } as never);
+    }
+    expect((await t.health()).esperas.map((e: { minutos: number; quien: string }) => [e.minutos, e.quien])).toEqual([
+      [131, "queue"],
+      [71, "time"],
+      [11, "claude-switcher"],
+    ]);
+    t.h.queued.splice(-2);
     // Two messages of a thread are two waits (R2-017).
     t.h.queued.push({ id: "q-a2", threadId: "thr-a", payload: { kind: "message" }, sendAt: null, waitingOn: { kind: "plugin", pluginId: "otro" }, createdAt: NOW + 60_000 } as never);
     expect((await t.health()).esperas.map((e: { minutos: number; quien: string }) => [e.minutos, e.quien])).toEqual([

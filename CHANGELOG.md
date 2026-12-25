@@ -6,6 +6,15 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-25
+
+### Arreglado
+
+- `health`: un mensaje programado a mano para otra hora no cuenta como espera
+  (en la primera lectura real eran 26 de 73, cuenta nuestra); un reintento con hora, sí. Dice también si lo
+  que falta es una respuesta en su hilo (`interaction`) o que acabe el turno
+  en marcha (`thread-busy`).
+
 ## [0.3.0] - 2026-12-25
 
 ### Añadido
