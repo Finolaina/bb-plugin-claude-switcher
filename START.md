@@ -7,7 +7,8 @@ Encargo de Aitor, 2026-12-25 (hilo thr_2a857hgswg → thr_f7xp6ksfbt). Plan, dec
 - [x] Cálculo, simulador, hilos colgados (casos 1, 2, 3, 6 y 7), plaza de un hilo parado, contador de esperas y RPC de `provider-retry`, con pruebas.
 - [x] Revisión en marcha fino: tres rondas (Codex Astra y code-reviewer) y la verificación de sus arreglos; todo lo grave, arreglado con su prueba y su mutante. Lo que queda, en `FALLOS-CONOCIDOS.md`.
 - [x] `main` (PR #14, 0be3e2b), etiqueta `v0.3.0` e instalación en `rules` el 2026-12-25 a las 13:47 (`bb plugin list`); los ajustes de antes, iguales. Rango del plugin: `^0.3.0`.
-- [ ] 0.3.1: contador de esperas sin lo programado a mano y los arreglos de la cuarta verificación. Última verificación hecha (Codex Astra r8, tope de la marcha fino, 8 de 8): 2 high, 4 medium y 1 low; los high y 2 medium, arreglados con prueba y mutante; el resto, en `FALLOS-CONOCIDOS.md`. Falta `main`, etiqueta e instalación.
+- [x] 0.3.1 en `main` (PR #15, 3eb64b9), etiqueta `v0.3.1` e instalada el 2026-12-25 a las 14:45. Última verificación (Codex Astra r8, tope de la marcha fino, 8 de 8): 2 high, 4 medium y 1 low; los high y 2 medium, arreglados con prueba y mutante; el resto, en `FALLOS-CONOCIDOS.md`. Contador de esperas contra la cola real: 11 y 11, sin los hilos archivados (cuenta nuestra).
+- [ ] Encender `on`: decisión pedida a Fable (hilo thr_2a857hgswg, 2026-12-25), por el tope de rondas.
 - [ ] Sombra encendida el 2026-12-25 a las 13:49 (`bb claude-switcher shadow`). Unas horas → segunda mirada → `balance on` y `seatsTeam` 7 → vuelta atrás probada → tabla con las primeras horas reales.
 - [ ] Más adelante, con `on` asentado: quitar las reglas de la 0.2.57 y sus ajustes (`src/policy.ts`, `src/switch.ts`).
 
