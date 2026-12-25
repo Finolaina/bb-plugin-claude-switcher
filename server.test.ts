@@ -27882,6 +27882,19 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect((await t.health()).limites).toEqual([expect.objectContaining({ cuenta: "work" })]);
   });
 
+  it("the running threads not listed after a reload, no hidden turn's start is forgotten (Fable, 2026-12-25)", async () => {
+    const kept = { "thr-hidden": "work" };
+    const t = await start(USES, atWork({
+      kvPreset: { "hidden-turns": kept },
+      settings: { balance: "shadow" },
+      beforeThreadsList: async () => {
+        throw new Error("bb not answering");
+      },
+    }));
+    await settled();
+    expect(await kvOf(t, "hidden-turns")).toEqual(kept);
+  });
+
   it("a message let go that another plugin kept back is decided again once its seat is given up (R8-003)", async () => {
     const t = await start();
     expect(await t.send("thr-a")).toEqual({ action: "proceed" });
