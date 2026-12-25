@@ -175,7 +175,7 @@ def copia(base, n):
 
 def pruebas(d):
     r = subprocess.run(
-        ["node_modules/.bin/vitest", "run", "src/balance.test.ts", "src/seats.test.ts", "src/atascos.test.ts", "src/ui.test.ts"],
+        ["node_modules/.bin/vitest", "run", "src/balance.test.ts", "src/seats.test.ts", "src/atascos.test.ts", "src/ui.test.ts", "src/sessions.test.ts"],
         cwd=d, capture_output=True, text=True, timeout=120)
     if r.returncode != 0:
         return "muerto", r.stdout
