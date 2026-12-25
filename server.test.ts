@@ -918,6 +918,7 @@ describe("claude accounts plugin", () => {
     ).toEqual([
       "accountsDir",
       "autoSwitch",
+      "balance",
       "claudeCommand",
       "dayStartHour",
       "defaultAccountName",
@@ -926,6 +927,7 @@ describe("claude accounts plugin", () => {
       "opusOverflowRoom",
       "otherModelUpTo",
       "paceHoldsBackground",
+      "parkedMinutes",
       "preferredModel",
       "refreshMinutes",
       "reserveShare",
@@ -943,6 +945,7 @@ describe("claude accounts plugin", () => {
         "accounts_list",
         "accounts_refresh",
         "project_set_account",
+        "provider-retry.v1.availability",
         "account_login_start",
         "account_login_code",
         "account_login_cancel",
@@ -955,7 +958,7 @@ describe("claude accounts plugin", () => {
       h.harness.registrations.experimental_publishedRpcMethods
         .map((m) => m.method)
         .sort(),
-    ).toEqual([usageFetchMethod, usageListMethod].sort());
+    ).toEqual([usageFetchMethod, usageListMethod, "provider-retry.v1.availability"].sort());
     expect(h.harness.registrations.services.map((s) => s.name)).toEqual([
       "usage-refresh",
     ]);
@@ -26161,5 +26164,1598 @@ describe("a turn the network refused, not its account (2026-11-13)", () => {
     await newProject(h);
     expect(h.envSet.map((e) => e.projectId)).toContain("proj-3");
     expect(messages(h, "info")).not.toContainEqual(expect.stringContaining("after its refusal"));
+  });
+});
+
+describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
+  // Aitor, 2026-12-25: «puedes poner como un algoritmo o algo que decida a qué
+  // cuenta va de una manera más óptima», «no quiero que se queden hilos
+  // colgados, si no hay uno que vaya a otro».
+  const HOURS = (h: number) => new Date(NOW + h * HOUR).toISOString();
+  /** An account's answer: `session` null = none (an Ultra), its weekly and Fable windows reset together. */
+  const usage = (session: number | null, weekly: number, hours: number, fable = 0, sessionHours = 2): Payload => ({
+    limits: [
+      ...(session === null ? [] : [{ kind: "session", percent: session, resets_at: HOURS(sessionHours) }]),
+      { kind: "weekly_all", percent: weekly, resets_at: HOURS(hours) },
+      { kind: "weekly_scoped", percent: fable, resets_at: HOURS(hours), scope: { model: { display_name: "Fable" } } },
+    ],
+    five_hour: session === null ? null : { locked_reason: null },
+    seven_day: { locked_reason: null },
+  });
+  type Uses = Record<"main" | "spare" | "work" | "default", Payload>;
+  /** main and spare: Ultra; work and default (named team): Team seats. */
+  const USES: Uses = {
+    main: usage(null, 40, 100),
+    spare: usage(null, 50, 3),
+    work: usage(0, 20, 90),
+    default: usage(0, 20, 120),
+  };
+  let dispose: () => unknown = () => {};
+  afterEach(() => dispose());
+  type Kv = { get(k: string): Promise<unknown> };
+  const kvIn = (h: unknown) => (h as { bb: { storage: { kv: Kv } } }).bb.storage.kv;
+  /** `loaded`: before the first refresh. */
+  async function start(uses: Uses = USES, options: HostOptions = {}, loaded: (kv: Kv) => void = () => {}) {
+    let clock = NOW;
+    const now: Uses = { ...uses };
+    const h = await host(
+      Object.fromEntries(Object.keys(USES).map((n) => [n, () => Response.json(now[n as keyof Uses])])),
+      {
+        dirs: () => ["spare", "work", "default"],
+        clock: () => clock,
+        ...options,
+        settings: { preferredModel: "Fable", balance: "on", seatsMax: 16, seatsTeam: 7, ...options.settings },
+      },
+    );
+    dispose = () => h.harness.dispose();
+    for (const [name, type] of [["work", "claude_team"], ["default", "claude_team"], ["spare", "claude_max"]] as const)
+      h.files[`${ACCOUNTS}/${name}/.claude.json`] = JSON.stringify({
+        oauthAccount: { accountUuid: `uuid-${name}`, emailAddress: `${name}@example.com`, organizationType: type },
+      });
+    loaded(kvIn(h));
+    await h.harness.behavior.callRpc("accounts_refresh", null);
+    // A turn this plugin asked to retry comes as bb sends it; anything else, as a message.
+    const gone = new Map<string, number>();
+    const send = async (threadId: string, model = "claude-opus-5-6", projectId = "proj-1", text = "hola") => {
+      const asked = h.retries.filter((x) => x.threadId === threadId).length;
+      const decision = await h.harness.registrations.hooks["message.dispatch"]!(
+        makeMessageDispatchHookContext({
+          thread: thread({ id: threadId, projectId }),
+          input: { text, blocks: [] } as never,
+          requestedExecution: { providerId: "claude-code", model },
+          attempt: "start-turn",
+          // At once, with no row: bb's own (start-server.js, dispatchRetry).
+          ...(asked > (gone.get(threadId) ?? 0) ? { initiator: "system" as const } : {}),
+        }),
+      );
+      if (decision.action === "proceed") gone.set(threadId, asked);
+      return decision;
+    };
+    const envOf = async (threadId: string, projectId = "proj-1") =>
+      (
+        await h.harness.resolveProviderEnv("claude-code", { threadId, projectId, hostId: "host-1" })
+      ).map((e) => `${e.name}=${String(e.value)}`);
+    const active = async (threadId: string, projectId = "proj-1", more: Partial<ThreadResponse> = {}) => {
+      await h.harness.behavior.emitThreadEvent("thread.active", { thread: thread({ id: threadId, projectId, ...more }) });
+      await settled();
+    };
+    const idle = (threadId: string, projectId = "proj-1") =>
+      h.harness.behavior.emitThreadEvent("thread.idle", {
+        thread: thread({ id: threadId, projectId }),
+        lastAssistantText: null,
+      });
+    const health = async () => JSON.parse((await h.harness.behavior.runCli(["health", "--json"])).stdout);
+    const seatsOf = async () => JSON.parse((await h.harness.behavior.runCli(["seats", "--json"])).stdout).seats;
+    return {
+      h,
+      send,
+      envOf,
+      active,
+      idle,
+      health,
+      seatsOf,
+      use: (name: keyof Uses, p: Payload) => (now[name] = p),
+      refresh: () => h.harness.behavior.callRpc("accounts_refresh", null),
+      at: (ms: number) => (clock = NOW + ms),
+    };
+  }
+  const settled = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  const dir = (name: string) => [`CLAUDE_CONFIG_DIR=${ACCOUNTS}/${name}`];
+  const VAR = (note: string) => ({ name: "CLAUDE_CONFIG_DIR", note, secret: true as const, value: null });
+  /** thr-a on `account`, as the plugin stored it before a reload. */
+  const placedBy = (by: "on" | "shadow", account: string) => ({
+    "thread-accounts": {
+      by,
+      threads: { "thr-a": { account, projectId: "proj-1", lastTurnAt: NOW - 60_000, movedAt: null } },
+      left: {},
+    },
+  });
+  /** main, the default account, the best one; the project's variable names work. */
+  const HOME: Uses = { ...USES, main: usage(null, 30, 2), spare: usage(null, 100, 3) };
+  const atWork = (options: HostOptions = {}): HostOptions => ({ presetEnv: { "proj-1": [VAR(ownNote("work"))] }, ...options });
+  type Started = Awaited<ReturnType<typeof start>>;
+  /** bb's delete of a variable, wrapped. */
+  const onDelete = (t: Started, wrap: (land: () => void) => Promise<void>) =>
+    (t.h.harness as unknown as { sdk: { stub(n: string, f: unknown): void } }).sdk.stub(
+      "projects.deleteMachineEnvironmentVariable",
+      async (a: { projectId: string; name: string }) => {
+        await wrap(() => {
+          t.h.env.set(a.projectId, (t.h.env.get(a.projectId) ?? []).filter((v) => v.name !== a.name));
+        });
+        return {};
+      },
+    );
+  /** proj-1's variable taken away: a first thread that would go to main asks for it. */
+  const opened = async (t: Started) => {
+    await t.send("thr-first");
+    await settled();
+    expect(notes(t)).toEqual([]);
+  };
+  const notes = (t: Started, projectId = "proj-1") => t.h.env.get(projectId)?.map((v) => v.note);
+  const kvOf = (t: Started, key: string) =>
+    kvIn(t.h).get(key);
+  /** Sessions on spare only; `links`: what was linked elsewhere. */
+  const sessionsOnSpare = (links: string[]): SessionsIo => ({
+    exists: async () => true,
+    realpath: async (p) => p,
+    entries: async (d) => (d.startsWith(`${ACCOUNTS}/spare`) ? [{ name: "s1.jsonl", directory: false }] : []),
+    mkdir: async () => {},
+    link: async (_from, to) => {
+      links.push(to);
+    },
+    symlink: async () => {},
+  });
+  const requested = (requestId = "creq_1", model = "claude-opus-5-6"): LoggedEvent =>
+    ({ id: `e-${requestId}`, scope: { kind: "thread" }, threadId: "thread-1", seq: 1, createdAt: NOW - HOUR, type: "client/turn/requested", data: { requestId, execution: { model } } }) as LoggedEvent;
+
+  /** A limit with no reset reported, or with that one. */
+  const limit = (requestId: string, resetsAtMs: number | null = null) => {
+    const event = failure({ requestId });
+    return {
+      ...event,
+      rateLimits: { ...event.rateLimits!, windows: [{ ...event.rateLimits!.windows[0]!, resetsAtMs }] },
+    } as PluginTurnFailedEvent;
+  };
+
+  it("sends an Opus turn to the Ultra about to lose half its week, the Team seats free or not", async () => {
+    const t = await start();
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    // The project itself is not touched: the account is the thread's.
+    expect(t.h.envSet).toEqual([]);
+  });
+
+  it("two threads of one project run on two accounts at once, each on its own", async () => {
+    // spare full at two threads: the third goes elsewhere, with its siblings at work.
+    const t = await start(USES, { settings: { seatsMax: 2 } });
+    for (const id of ["thr-a", "thr-b", "thr-c"]) {
+      expect(await t.send(id)).toEqual({ action: "proceed" });
+      await t.active(id);
+    }
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    expect(await t.envOf("thr-b")).toEqual(dir("spare"));
+    expect(await t.envOf("thr-c")).not.toEqual(dir("spare"));
+    const seats = await t.seatsOf();
+    expect(seats.spare.running).toBe(2);
+  });
+
+  it("an Opus turn does not wait for a Team seat with quota on an Ultra (caso 1), nor behind a sibling (casos 2 y 3)", async () => {
+    const t = await start({ ...USES, spare: usage(null, 100, 3), work: usage(100, 20, 90), default: usage(100, 20, 120) });
+    // main keeps room for Fable: no Team seat can, and it takes the turn all the same.
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect(await t.send("thr-b")).toEqual({ action: "proceed" });
+    expect(await t.envOf("thr-b")).toEqual([]);
+  });
+
+  it("a warm thread stays where it is; an hour later it goes where the quota is", async () => {
+    const t = await start({ ...USES, spare: usage(null, 98, 3) });
+    await t.send("thr-a");
+    const first = await t.envOf("thr-a");
+    expect(first).not.toEqual(dir("spare"));
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    // Not within 6 h of its reset: quota elsewhere moves no warm thread.
+    t.use("spare", usage(null, 10, 20));
+    await t.refresh();
+    t.at(10 * 60_000);
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(first);
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    t.at(75 * 60_000);
+    await t.refresh();
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+  });
+
+  it("a turn cut by a limit runs again at once on another account, and every thread that fails there leaves it once", async () => {
+    const t = await start();
+    for (const id of ["thread-1", "thread-3"]) {
+      await t.send(id);
+      await t.active(id);
+      expect(await t.envOf(id)).toEqual(dir("spare"));
+    }
+    for (const [threadId, requestId] of [["thread-1", "creq_1"], ["thread-3", "creq_3"]] as const)
+      await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId, requestId }));
+    await settled();
+    expect(t.h.retries.map((r) => [r.threadId, r.sendAt])).toEqual([["thread-1", undefined], ["thread-3", undefined]]);
+    for (const id of ["thread-1", "thread-3"]) {
+      expect(await t.send(id)).toEqual({ action: "proceed" });
+      expect(await t.envOf(id)).not.toEqual(dir("spare"));
+    }
+    expect(t.h.envSet).toEqual([]);
+  });
+
+  it("with no account able, the message waits with why and till when, and goes as soon as one is back", async () => {
+    const out = usage(null, 100, 5, 100);
+    const t = await start({ main: out, spare: out, work: usage(100, 20, 90), default: usage(100, 20, 120) });
+    const held = await t.send("thr-a", "claude-fable-5-2");
+    expect(held).toMatchObject({ action: "wait", reason: expect.stringMatching(/Fable/) });
+    expect((held as { sendAt: number }).sendAt).toBeLessThanOrEqual(NOW + 5 * 60_000);
+    t.use("work", usage(0, 20, 90));
+    const rechecks = t.h.harness.recheckCount;
+    await t.refresh();
+    expect(t.h.harness.recheckCount).toBeGreaterThan(rechecks);
+    expect(await t.send("thr-a", "claude-fable-5-2")).toEqual({ action: "proceed" });
+    expect(await t.envOf("thr-a")).toEqual(dir("work"));
+  });
+
+  it("tells a Fable turn that waits where Opus would run now", async () => {
+    const t = await start({
+      main: usage(null, 60, 50, 100),
+      spare: usage(null, 60, 50, 100),
+      work: usage(100, 20, 90),
+      default: usage(100, 20, 120),
+    });
+    expect(await t.send("thr-a", "claude-fable-5-2")).toMatchObject({
+      action: "wait",
+      reason: expect.stringMatching(/Opus/),
+    });
+  });
+
+  it("a mark of a limit goes once a read shows that window reset by hand (caso 6)", async () => {
+    const t = await start({ ...USES, spare: usage(null, 99, 3) });
+    await t.h.harness.behavior.callRpc("accounts_refresh", null);
+    t.use("spare", usage(null, 100, 3));
+    await t.send("thread-1", "claude-opus-5-6");
+    await t.h.harness.behavior.runCli(["use", "proj-1", "spare"]);
+    await t.send("thread-3");
+    await t.active("thread-3");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thread-3", requestId: "creq_3" }));
+    await settled();
+    expect((await t.health()).limites.map((l: { cuenta: string }) => l.cuenta)).toEqual(["spare"]);
+    t.at(6 * 60_000);
+    t.use("spare", usage(null, 0, 168));
+    await t.refresh();
+    expect((await t.health()).limites).toEqual([]);
+  });
+
+  it("a read where only the model's window went down is one that lags: the mark stands", async () => {
+    const t = await start({ ...USES, spare: usage(null, 95, 3, 100) });
+    await t.h.harness.behavior.runCli(["use", "proj-1", "spare"]);
+    await t.send("thread-3");
+    await t.active("thread-3");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thread-3", requestId: "creq_3" }));
+    await settled();
+    t.at(6 * 60_000);
+    t.use("spare", usage(null, 95, 3, 0));
+    await t.refresh();
+    expect((await t.health()).limites.map((l: { cuenta: string }) => l.cuenta)).toEqual(["spare"]);
+  });
+
+  it("an expired session it could not refresh is a session lost (caso 7)", async () => {
+    const t = await start(USES, {
+      threadEvents: {
+        "thread-1": [
+          { seq: 1, type: "client/turn/requested", data: { requestId: "creq_1", execution: { model: "claude-opus-5-6" } } },
+          {
+            seq: 2,
+            type: "provider/error",
+            data: {
+              providerThreadId: "p",
+              threadId: "thread-1",
+              message: "Provider error",
+              detail: "Failed to authenticate: OAuth session expired and could not be refreshed",
+            },
+          },
+        ],
+      },
+    });
+    await t.send("thread-1");
+    await t.active("thread-1");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ errorInfo: null, rateLimits: null }));
+    await settled();
+    expect(t.h.retries.map((r) => r.threadId)).toEqual(["thread-1"]);
+    expect((await t.health()).sinSesion.map((s: { cuenta: string }) => s.cuenta)).toEqual(["spare"]);
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).not.toEqual(dir("spare"));
+  });
+
+  it.each([
+    [1, 1, "on", "SIGKILL"],
+    // The first kill known of the thread: the attempt before may have met a limit (R6-007).
+    [2, 1, "on", "SIGKILL"],
+    [1, 1, "rules", "SIGTERM"],
+    [1, 1, "shadow", "SIGKILL"],
+  ])("a process killed runs its turn again once (attempt %i: %i retries, balance %s, %s; caso 7)", async (attemptNumber, retried, balance, signal) => {
+    const t = await start(USES, {
+      settings: { balance },
+      threadEvents: {
+        "thread-1": [
+          { seq: 1, type: "client/turn/requested", data: { requestId: "creq_1", execution: { model: "claude-opus-5-6" } } },
+          {
+            seq: 2,
+            type: "provider/error",
+            data: { providerThreadId: "p", threadId: "thread-1", message: "Provider error", detail: `Claude Code process terminated by signal ${signal}` },
+          },
+        ],
+      },
+    });
+    await t.send("thread-1");
+    await t.active("thread-1");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ errorInfo: null, rateLimits: null, attemptNumber }));
+    await settled();
+    expect(t.h.retries).toHaveLength(retried);
+    expect((await t.health()).sinSesion).toEqual([]);
+  });
+
+  it("opens the default account to a project by taking its variable away, for good; the rules go on from there", async () => {
+    const t = await start(HOME, atWork());
+    // The first one does not wait for it: another account can.
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect(await t.envOf("thr-a")).not.toEqual([]);
+    await settled();
+    expect(notes(t)).toEqual([]);
+    expect(await t.send("thr-b")).toEqual({ action: "proceed" });
+    expect(await t.envOf("thr-b")).toEqual([]);
+    // The one on another account keeps it: it does not need the variable.
+    expect(await t.envOf("thr-a")).not.toEqual([]);
+    await t.active("thr-b");
+    await t.idle("thr-b");
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await t.refresh();
+    await settled();
+    expect(t.h.envSet).toEqual([]);
+    expect(await t.envOf("thr-b")).toEqual([]);
+  });
+
+  it("back to the rules, no thread keeps the account it had, and on again one that has not run since goes on from it", async () => {
+    const t = await start();
+    for (const id of ["thr-a", "thr-b"]) {
+      await t.send(id);
+      expect(await t.envOf(id)).toEqual(dir("spare"));
+      await t.active(id);
+      await t.idle(id);
+    }
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await settled();
+    expect(await t.envOf("thr-a")).toEqual([]);
+    await t.h.harness.behavior.setSettings({ balance: "on" });
+    expect(await t.envOf("thr-b")).toEqual(dir("spare"));
+  });
+
+  it("a variable set outside this plugin wins again over the account the thread had", async () => {
+    const options: HostOptions = { kvPreset: placedBy("on", "work"), presetEnv: { "proj-1": [VAR("a mano")] } };
+    const t = await start(USES, options);
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect(await t.envOf("thr-a")).toEqual([]);
+  });
+
+  it("a turn in progress that goes on giving events keeps its seat, however long it lasts", async () => {
+    const events: Record<string, LoggedEvent[]> = {};
+    const t = await start(USES, { threads: { "thr-a": { status: "active" } }, threadEvents: events });
+    await t.send("thr-a");
+    await t.active("thr-a");
+    events["thr-a"] = [{ seq: 5, type: "item/completed", data: {}, createdAt: NOW + 60 * 60_000 } as LoggedEvent];
+    t.at(90 * 60_000);
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+    // 45 minutes with no event at all, and nothing asked: its process may be gone.
+    t.at(105 * 60_000);
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 0, parked: ["thr-a"] });
+  });
+
+  it("a project picked by hand keeps its threads there while the account can run them", async () => {
+    const t = await start();
+    await t.h.harness.behavior.runCli(["use", "proj-1", "work"]);
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("work"));
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    t.use("work", usage(100, 20, 90));
+    await t.refresh();
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+  });
+
+  it("refuses a Calor tick that would move its thread, and leaves no trace of it", async () => {
+    const t = await start(USES);
+    const textoTic =
+      "calor: tic de caché #97d91f3e-4f58-4569-a477-00e157c210c2. Responde exactamente «calor ok», sin usar herramientas y sin razonar más.";
+    await t.send("thr-a");
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    t.use("spare", usage(null, 100, 3));
+    await t.refresh();
+    expect(await t.send("thr-a", "claude-opus-5-6", "proj-1", textoTic)).toMatchObject({ action: "reject" });
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+  });
+
+  it("a Calor tick takes no variable away (R3-020)", async () => {
+    const t = await start(HOME, atWork({ kvPreset: placedBy("on", "work") }));
+    const tick =
+      "calor: tic de caché #97d91f3e-4f58-4569-a477-00e157c210c2. Responde exactamente «calor ok», sin usar herramientas y sin razonar más.";
+    await t.send("thr-a", "claude-opus-5-6", "proj-1", tick);
+    await settled();
+    expect(notes(t)).toEqual([ownNote("work")]);
+    await t.send("thr-a");
+    await settled();
+    expect(notes(t)).toEqual([]);
+  });
+
+  it("a thread that waits for an answer gives its seat up after 15 minutes, and takes it back as it goes on", async () => {
+    const events: Record<string, LoggedEvent[]> = {};
+    const threads: Record<string, Partial<ThreadResponse>> = { "thr-a": { status: "active" } };
+    const t = await start(USES, { threads, threadEvents: events });
+    await t.send("thr-a");
+    await t.active("thr-a");
+    events["thr-a"] = [{ seq: 5, type: "system/interaction/lifecycle", data: {}, createdAt: NOW } as LoggedEvent];
+    (threads["thr-a"] as Record<string, unknown>).hasPendingInteraction = true;
+    t.at(14 * 60_000);
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+    t.at(15 * 60_000);
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 0, parked: ["thr-a"] });
+    events["thr-a"] = [{ seq: 6, type: "item/completed", data: {}, createdAt: NOW + 16 * 60_000 } as LoggedEvent];
+    (threads["thr-a"] as Record<string, unknown>).hasPendingInteraction = false;
+    t.at(17 * 60_000);
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+    expect((await t.seatsOf()).spare.parked).toBeUndefined();
+  });
+
+  it("the count of waits has every one over 10 minutes, another account free or not", async () => {
+    const queued: QueuedRow[] = [];
+    const out = usage(null, 100, 5, 100);
+    const t = await start(
+      { main: out, spare: out, work: usage(100, 20, 90), default: usage(100, 20, 120) },
+      { queued, threads: { "thr-a": {}, "thr-old": {}, "thr-codex": { providerId: "codex" } } },
+    );
+    await t.send("thr-a");
+    t.h.queued.push({
+      id: "q-a",
+      threadId: "thr-a",
+      payload: { kind: "message" },
+      sendAt: NOW + 60_000,
+      waitingOn: { kind: "plugin", pluginId: "claude-switcher" },
+      createdAt: NOW,
+    } as never);
+    t.at(9 * 60_000);
+    expect((await t.health()).esperas).toEqual([]);
+    t.at(11 * 60_000);
+    expect((await t.health()).esperas).toEqual([
+      expect.objectContaining({ hilo: "thr-a", minutos: 11, quien: "claude-switcher" }),
+    ]);
+    // Asked about just now after a reload, its message is two hours old; a
+    // Codex thread is not this plugin's.
+    await t.send("thr-old");
+    for (const threadId of ["thr-old", "thr-codex"])
+      t.h.queued.push({ id: `q-${threadId}`, threadId, payload: { kind: "message" }, sendAt: null, waitingOn: null, createdAt: NOW - 2 * HOUR } as never);
+    expect((await t.health()).esperas.map((e: { hilo: string; minutos: number }) => [e.hilo, e.minutos])).toEqual([
+      ["thr-old", 131],
+      ["thr-a", 11],
+    ]);
+    // Two messages of a thread are two waits (R2-017).
+    t.h.queued.push({ id: "q-a2", threadId: "thr-a", payload: { kind: "message" }, sendAt: null, waitingOn: { kind: "plugin", pluginId: "otro" }, createdAt: NOW + 60_000 } as never);
+    expect((await t.health()).esperas.map((e: { minutos: number; quien: string }) => [e.minutos, e.quien])).toEqual([
+      [131, "queue"],
+      [11, "claude-switcher"],
+      [10, "otro"],
+    ]);
+  });
+
+  it("answers bb's provider-retry whether another attempt can run", async () => {
+    const t = await start();
+    await t.send("thread-1");
+    await t.active("thread-1");
+    const ask = () =>
+      t.h.harness.behavior.callRpc("provider-retry.v1.availability", { threadId: "thread-1", requestId: "creq_1" });
+    expect(await ask()).toEqual({ kind: "ready" });
+    const out = usage(null, 100, 5, 100);
+    for (const n of ["main", "spare"] as const) t.use(n, out);
+    for (const n of ["work", "default"] as const) t.use(n, usage(100, 20, 90));
+    await t.refresh();
+    expect(await ask()).toEqual({ kind: "blocked", retryAt: NOW + 2 * HOUR });
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    expect(await ask()).toEqual({ kind: "not-routed" });
+  });
+
+  it("in shadow it notes what it would choose and changes nothing", async () => {
+    const t = await start(USES, { settings: { balance: "shadow" } });
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual([]);
+    const out = JSON.parse((await t.h.harness.behavior.runCli(["shadow", "--json"])).stdout);
+    expect(out).toMatchObject({ turnos: 1, distintos: 1 });
+    expect(out.filas[0]).toMatchObject({ hilo: "thr-a", calculo: "spare" });
+    const spend = JSON.parse((await t.h.harness.behavior.runCli(["spend", "--json"])).stdout);
+    expect(spend.calculo.Opus[0]).toMatchObject({ cuenta: "spare", tramo: "sobra", horas: 3 });
+    expect((await t.h.harness.behavior.runCli(["spend"])).stdout).toMatch(/^cálculo, Opus: spare \(sobra; /m);
+    expect((await t.h.harness.behavior.runCli(["shadow"])).stdout).toMatch(/^Últimas 24 h: 1 turnos; 1 irían a otra cuenta/);
+  });
+
+  it("keeps each thread's account over a reload", async () => {
+    const t = await start(USES, {
+      kvPreset: placedBy("on", "work"),
+    });
+    expect(await t.envOf("thr-a")).toEqual(dir("work"));
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+  });
+
+  // ---- The review's findings (Codex Astra r1, code-reviewer r1; 2026-12-25)
+
+  it("a variable set outside after the project's was taken away is never touched, nor its threads (BAL-001, H1, R2-005)", async () => {
+    const t = await start(HOME, atWork());
+    await opened(t);
+    await t.send("thr-placed");
+    t.h.env.set("proj-1", [VAR("a mano")]);
+    expect(await t.send("thr-b")).toEqual({ action: "proceed" });
+    expect(await t.envOf("thr-b")).toEqual([]);
+    // «Send now» asks no dispatch: what the thread had does not hide it.
+    expect(await t.envOf("thr-first")).toEqual([]);
+    const picked = await t.h.harness.behavior.runCli(["use", "proj-1", "spare"]);
+    expect([picked.exitCode, notes(t)]).toEqual([1, ["a mano"]]);
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await settled();
+    expect(notes(t)).toEqual(["a mano"]);
+  });
+
+  it("no thread goes to the default account before the variable is gone (BAL-002, M1), and those that wait go at once then", async () => {
+    const out = usage(null, 100, 90, 100);
+    const t = await start({ ...HOME, work: out, default: out, spare: out }, atWork());
+    let go = () => {};
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    onDelete(t, async (land) => {
+      await gate;
+      land();
+    });
+    for (const id of ["thr-a", "thr-b"]) {
+      expect(await t.send(id)).toMatchObject({ action: "wait", reason: expect.stringMatching(/preparando main/), sendAt: NOW + 30_000 });
+      await settled();
+    }
+    const before = t.h.harness.recheckCount;
+    go();
+    await settled();
+    expect(notes(t)).toEqual([]);
+    expect(t.h.harness.recheckCount).toBeGreaterThan(before);
+    for (const id of ["thr-a", "thr-b"]) {
+      expect(await t.send(id)).toEqual({ action: "proceed" });
+      expect(await t.envOf(id)).toEqual([]);
+    }
+  });
+
+  it("with the variable stuck, threads go to other accounts, bb is not asked in a loop and provider-retry is told so (BAL-006, M5, R2-012)", async () => {
+    const t = await start(HOME, atWork({ failDelete: ["proj-1"] }));
+    const before = t.h.harness.recheckCount;
+    for (const id of ["thr-a", "thr-b"]) {
+      expect(await t.send(id)).toEqual({ action: "proceed" });
+      expect(await t.envOf(id)).not.toEqual([]);
+      await settled();
+    }
+    expect(t.h.harness.recheckCount).toBe(before);
+    expect((await t.seatsOf()).main?.reserved ?? 0).toBe(0);
+    dispose();
+    const out = usage(null, 100, 90, 100);
+    const u = await start({ ...HOME, work: out, default: out, spare: out }, atWork({ failDelete: ["proj-1"] }));
+    const asked = u.h.harness.recheckCount;
+    for (const id of ["thr-a", "thr-b", "thr-a", "thr-b"]) {
+      expect(await u.send(id)).toMatchObject({ action: "wait", sendAt: NOW + 30_000 });
+      await settled();
+    }
+    expect(u.h.harness.recheckCount).toBe(asked);
+    expect(
+      await u.h.harness.behavior.callRpc("provider-retry.v1.availability", { threadId: "thread-1", requestId: "creq_1" }),
+    ).toMatchObject({ kind: "blocked" });
+  });
+
+  it("a variable that hides an inherited one is not taken away (R2-006)", async () => {
+    const t = await start(HOME, atWork());
+    (t.h.harness as unknown as { sdk: { stub(n: string, f: unknown): void } }).sdk.stub(
+      "projects.machineEnvironment",
+      async ({ projectId }: { projectId: string }) => ({
+        variables: t.h.env.get(projectId) ?? [],
+        inheritedVariables: [VAR("global")],
+      }),
+    );
+    await t.send("thr-a");
+    await settled();
+    expect(await t.envOf("thr-a")).not.toEqual([]);
+    expect(notes(t)).toEqual([ownNote("work")]);
+  });
+
+  it("accounts that could not be read at load are read again before any is written (BAL-003, M4, R3-007)", async () => {
+    let read: Kv["get"] = async () => null;
+    let kv: Kv | null = null;
+    const t = await start(USES, atWork({ kvReadError: "disk", kvPreset: placedBy("on", "work") }), (of) => {
+      kv = of;
+      read = of.get.bind(of);
+      of.get = async (key) => {
+        if (key === "thread-accounts") throw new Error("disk");
+        return read(key);
+      };
+    });
+    await t.send("thr-b");
+    await settled();
+    kv!.get = read;
+    expect(await kvOf(t, "thread-accounts")).toEqual(placedBy("on", "work")["thread-accounts"]);
+    await t.refresh();
+    await settled();
+    expect(await kvOf(t, "thread-accounts")).toMatchObject({ threads: { "thr-a": { account: "work" }, "thr-b": { account: "spare" } } });
+  });
+
+  it("the calculation switched off while bb is read decides nothing (BAL-004)", async () => {
+    let hold: Promise<void> | null = null;
+    const t = await start(USES, {
+      beforeEnvRead: async () => {
+        await hold;
+      },
+    });
+    let go = () => {};
+    hold = new Promise<void>((resolve) => (go = resolve));
+    const sent = t.send("thr-a");
+    await settled();
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    hold = null;
+    go();
+    expect(await sent).toMatchObject({ action: "wait", sendAt: NOW + 30_000 });
+    expect((await t.seatsOf()).spare?.reserved ?? 0).toBe(0);
+    await settled();
+    expect(await t.envOf("thr-a")).toEqual([]);
+  });
+
+  it.each(["loaded", "switched"])("with the rules after it was on (%s), a thread's conversation goes back to its project's account before its next turn (BAL-005, M7, R3-005)", async (how) => {
+    const links: string[] = [];
+    let written = how === "loaded";
+    const io = sessionsOnSpare(links);
+    const t = await start(
+      USES,
+      atWork({
+        settings: { balance: how === "loaded" ? "rules" : "on" },
+        sessionsIo: { ...io, entries: async (d) => (written ? io.entries(d) : []) },
+        environments: SITE,
+        ...(how === "loaded" ? { kvPreset: placedBy("on", "spare") } : {}),
+      }),
+    );
+    if (how === "switched") {
+      await t.send("thr-a");
+      expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+      await t.active("thr-a");
+      await t.h.harness.behavior.setSettings({ balance: "rules" });
+      // Its session file, only once the turn goes on.
+      written = true;
+      await t.idle("thr-a");
+      await t.refresh();
+    }
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect(links).toEqual([expect.stringContaining(`${ACCOUNTS}/work/`)]);
+    expect(await t.envOf("thr-a")).toEqual([]);
+    expect(await kvOf(t, "thread-accounts")).toMatchObject({ left: {} });
+  });
+
+  it("a thread whose account is not kept any more finds its conversation (M7)", async () => {
+    const links: string[] = [];
+    const t = await start(
+      { ...USES, work: usage(0, 20, 5) },
+      atWork({ sessionsIo: sessionsOnSpare(links), environments: SITE, threadEvents: { "thr-a": [{ seq: 1, type: "turn/completed", data: {}, createdAt: NOW - 60_000 } as LoggedEvent] } }),
+    );
+    t.use("spare", usage(null, 100, 3));
+    await t.refresh();
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("work"));
+    expect(links).toEqual([expect.stringContaining(`${ACCOUNTS}/work/`)]);
+  });
+
+  it("a limit moves its turn whatever the attempt (BAL-008)", async () => {
+    const t = await start();
+    await t.send("thread-1");
+    await t.active("thread-1");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ attemptNumber: 5 }));
+    await settled();
+    expect(t.h.retries.map((r) => r.threadId)).toEqual(["thread-1"]);
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).not.toEqual(dir("spare"));
+  });
+
+  it("while a limit is judged, no other thread takes the seat it left (BAL-009)", async () => {
+    let judging: Promise<void> | null = null;
+    const t = await start(USES, {
+      beforeThreadGet: async () => {
+        await judging;
+      },
+    });
+    await t.send("thread-1");
+    await t.active("thread-1");
+    let go = () => {};
+    judging = new Promise<void>((resolve) => (go = resolve));
+    const failed = t.h.harness.behavior.emitThreadEvent("turn.failed", failure());
+    await settled();
+    expect(await t.send("thr-b")).toEqual({ action: "proceed" });
+    expect(await t.envOf("thr-b")).not.toEqual(dir("spare"));
+    judging = null;
+    go();
+    await failed;
+    await settled();
+  });
+
+  it.each(["on", "rules"])("a project with a variable set outside keeps its waits and errors as they are (BAL-010, M6; balance %s)", async (balance) => {
+    const external: HostOptions = { presetEnv: { "proj-1": [VAR("a mano")] }, settings: { balance }, threads: { "thread-1": { status: "error" } } };
+    const pass = async (t: Started) => {
+      const before = t.h.usageCalls.length;
+      const run = t.h.harness.behavior.runService("usage-refresh");
+      await vi.waitFor(() => expect(t.h.usageCalls.length).toBeGreaterThanOrEqual(before + 4));
+      for (let i = 0; i < 5; i++) await settled();
+      run.controller.abort();
+      await run.done;
+    };
+    const row: QueuedRow = { id: "r1", threadId: "thread-1", payload: { kind: "retry", attempt: 2, reason: "Rate limited", retryOfTurnRequestId: "creq_1" }, sendAt: NOW + 3 * HOUR, waitingOn: { kind: "time" }, createdAt: NOW - HOUR, model: "claude-opus-5-6" };
+    const limited = { ...requested(), seq: 2, id: "e2", type: "provider/error", data: { message: "limit", errorInfo: { category: "rate-limit", providerCode: "usage_limit_reached", httpStatusCode: 429 } } } as LoggedEvent;
+    const waits = await start(USES, { ...external, queued: [row], threadEvents: { "thread-1": [requested(), limited] } });
+    await pass(waits);
+    expect([waits.h.retries, waits.h.deleted]).toEqual([[], []]);
+    dispose();
+    const errs = await start(USES, { ...external, threadEvents: { "thread-1": [requested(), limited] } });
+    await pass(errs);
+    expect(errs.h.retries).toEqual([]);
+  });
+
+  it("one log that cannot be read parks the others all the same (BAL-012, L1), and 0 minutes gives every seat back (BAL-013)", async () => {
+    let bad = false;
+    const waiting = () => ({ status: "active", hasPendingInteraction: true }) as Partial<ThreadResponse>;
+    const last = () => [{ seq: 5, type: "x", data: {}, createdAt: NOW } as LoggedEvent];
+    const t = await start(USES, {
+      threads: { "thr-a": waiting(), "thr-b": waiting() },
+      threadEvents: { "thr-a": last(), "thr-b": last() },
+      beforeEvents: async (id) => {
+        if (bad && id === "thr-b") throw new Error("HTTP 503");
+      },
+    });
+    for (const id of ["thr-a", "thr-b"]) {
+      await t.send(id);
+      await t.active(id);
+    }
+    bad = true;
+    t.at(20 * 60_000);
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1, parked: ["thr-a"] });
+    await t.h.harness.behavior.setSettings({ parkedMinutes: 0 });
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 2 });
+    expect((await t.seatsOf()).spare.parked).toBeUndefined();
+  });
+
+  it("a turn that ended while its log was read is not parked, nor the next one (BAL-014)", async () => {
+    let reading: Promise<void> | null = null;
+    const t = await start(USES, {
+      threads: { "thr-a": { status: "active", hasPendingInteraction: true } as Partial<ThreadResponse> },
+      threadEvents: { "thr-a": [{ seq: 5, type: "x", data: {}, createdAt: NOW } as LoggedEvent] },
+      beforeEvents: async () => {
+        await reading;
+      },
+    });
+    await t.send("thr-a");
+    await t.active("thr-a");
+    t.at(20 * 60_000);
+    let go = () => {};
+    reading = new Promise<void>((resolve) => (go = resolve));
+    const refreshed = t.refresh();
+    await settled();
+    await t.idle("thr-a");
+    reading = null;
+    await t.send("thr-a");
+    await t.active("thr-a");
+    go();
+    await refreshed;
+    await settled();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+    expect((await t.seatsOf()).spare.parked).toBeUndefined();
+  });
+
+  it("tells provider-retry of the failed turn's own model and account, and when that account itself is back (BAL-015, M10)", async () => {
+    const out = usage(null, 100, 50, 100);
+    const t = await start(
+      { main: out, spare: usage(null, 60, 1), work: usage(null, 100, 60, 100), default: usage(null, 100, 70, 100) },
+      { threadEvents: { "thread-1": [requested("creq_1", "claude-opus-5-6")] } },
+    );
+    const ask = () =>
+      t.h.harness.behavior.callRpc("provider-retry.v1.availability", { threadId: "thread-1", requestId: "creq_1" });
+    await t.send("thread-1");
+    await t.active("thread-1");
+    expect(await t.envOf("thread-1")).toEqual(dir("spare"));
+    t.use("spare", usage(null, 100, 1));
+    await t.refresh();
+    expect(await ask()).toEqual({ kind: "blocked", retryAt: NOW + HOUR });
+    // work back: the retry is already there when bb asks, and it can run.
+    t.use("work", usage(0, 20, 90));
+    await t.refresh();
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", failure());
+    await settled();
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).toEqual(dir("work"));
+    expect(await ask()).toEqual({ kind: "ready" });
+  });
+
+  it("tells provider-retry by the model of that turn, though the thread has gone on in another (BAL-015)", async () => {
+    const noFable = usage(null, 20, 50, 100);
+    const t = await start(
+      { main: noFable, spare: noFable, work: noFable, default: noFable },
+      { threadEvents: { "thread-1": [requested("creq_1", "claude-fable-5-2")] } },
+    );
+    expect(await t.send("thread-1")).toEqual({ action: "proceed" });
+    expect(
+      await t.h.harness.behavior.callRpc("provider-retry.v1.availability", { threadId: "thread-1", requestId: "creq_1" }),
+    ).toMatchObject({ kind: "blocked" });
+  });
+
+  it("a limit on one name of a login keeps every name of it out (BAL-016)", async () => {
+    const t = await start({ ...USES, work: usage(null, 50, 4) });
+    t.h.files[`${ACCOUNTS}/work/.claude.json`] = JSON.stringify({
+      oauthAccount: { accountUuid: "uuid-spare", emailAddress: "spare@example.com", organizationType: "claude_max" },
+    });
+    await t.refresh();
+    await t.send("thread-1");
+    await t.active("thread-1");
+    expect(await t.envOf("thread-1")).toEqual(dir("spare"));
+    // Its weekly window's own reset: out for every thread.
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1", NOW + 3 * HOUR));
+    await settled();
+    for (const id of ["thread-1", "thr-b"]) {
+      await t.send(id);
+      expect([...dir("spare"), ...dir("work")]).not.toContain((await t.envOf(id))[0]);
+    }
+  });
+
+  it("an answer without the weekly window lifts no mark (BAL-017)", async () => {
+    const t = await start({ ...USES, spare: usage(null, 55, 3) });
+    await t.send("thread-1");
+    await t.active("thread-1");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1", NOW + 3 * HOUR));
+    await settled();
+    const noWeekly = usage(null, 55, 3) as { limits: { kind: string }[] };
+    t.at(6 * 60_000);
+    t.use("spare", { ...noWeekly, limits: noWeekly.limits.filter((l) => l.kind !== "weekly_all") } as never);
+    await t.refresh();
+    t.at(12 * 60_000);
+    t.use("spare", usage(null, 56, 3));
+    await t.refresh();
+    expect((await t.health()).limites.map((l: { cuenta: string }) => l.cuenta)).toEqual(["spare"]);
+  });
+
+  it("the picked account unable, a warm thread elsewhere stays there, and going back says why (BAL-019, L3)", async () => {
+    const t = await start({ ...USES, spare: usage(null, 50, 20) });
+    await t.h.harness.behavior.runCli(["use", "proj-1", "work"]);
+    t.use("work", usage(100, 20, 90));
+    await t.refresh();
+    await t.send("thr-a");
+    const first = await t.envOf("thr-a");
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    t.use(first[0] === dir("spare")[0] ? "main" : "spare", usage(null, 5, 20));
+    await t.refresh();
+    t.at(5 * 60_000);
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(first);
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    t.use("work", usage(0, 20, 90));
+    await t.refresh();
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("work"));
+    const history = (await t.h.harness.behavior.callRpc("accounts_list", null)) as { history: { reason: string }[] };
+    expect(history.history.map((e) => e.reason)).toContainEqual(expect.stringContaining("elegida a mano"));
+  });
+
+  it("in shadow a turn asked about twice is one turn (BAL-021)", async () => {
+    const t = await start(USES, { settings: { balance: "shadow" } });
+    const turns = async () => JSON.parse((await t.h.harness.behavior.runCli(["shadow", "--json"])).stdout).turnos;
+    await t.send("thr-a");
+    await t.send("thr-a");
+    expect(await turns()).toBe(1);
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    await t.send("thr-a");
+    expect(await turns()).toBe(2);
+  });
+
+  it("switched off right after a turn is let go, that turn still runs on its account (R2-004)", async () => {
+    const t = await start(USES, atWork());
+    await t.send("thr-a");
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await settled();
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    await t.active("thr-a");
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+    await t.idle("thr-a");
+    expect(await t.envOf("thr-a")).toEqual([]);
+  });
+
+  it("switched off right after a turn is let go to the default account, it runs there (R2-004)", async () => {
+    const t = await start(HOME, atWork());
+    await opened(t);
+    await t.send("thr-a");
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await t.send("thr-b");
+    await settled();
+    expect([notes(t), await t.envOf("thr-a")]).toEqual([[], []]);
+  });
+
+  it("a variable written under a turn let go to the default account is where it runs, and is counted (M2 r2, R3-003, R3-004)", async () => {
+    const t = await start(HOME);
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).toEqual([]);
+    await t.h.harness.behavior.runCli(["use", "proj-1", "work"]);
+    await settled();
+    expect([notes(t), await t.envOf("thread-1")]).toEqual([[ownNote("work")], dir("work")]);
+    await t.active("thread-1");
+    const seats = await t.seatsOf();
+    expect([seats.work.running, seats.main?.running ?? 0, seats.main?.reserved ?? 0]).toEqual([1, 0, 0]);
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", failure());
+    await settled();
+    expect((await t.health()).limites.map((l: { cuenta: string }) => l.cuenta)).toEqual(["work"]);
+  });
+
+  it("its account out while its conversation is linked, the turn goes to another (R2-002)", async () => {
+    let gate: Promise<void> | null = null;
+    const links: string[] = [];
+    const io = sessionsOnSpare(links);
+    const t = await start(
+      { ...USES, spare: usage(null, 100, 3) },
+      atWork({
+        environments: SITE,
+        sessionsIo: { ...io, entries: async (d) => (await gate, io.entries(d)) },
+        threadEvents: { "thr-a": [{ seq: 1, type: "turn/completed", data: {}, createdAt: NOW - 60_000 } as LoggedEvent] },
+      }),
+    );
+    let go = () => {};
+    gate = new Promise<void>((resolve) => (go = resolve));
+    const sent = t.send("thr-a");
+    await settled();
+    const first = Object.entries(await t.seatsOf()).find(([, s]) => (s as { reserved: number }).reserved === 1)![0] as keyof Uses;
+    t.use(first, usage(first === "work" || first === "default" ? 100 : null, 100, 90, 100));
+    await t.refresh();
+    gate = null;
+    go();
+    expect(await sent).toEqual({ action: "proceed" });
+    const other = Object.entries(await t.seatsOf()).find(([, s]) => (s as { reserved: number }).reserved === 1)![0];
+    expect(other).not.toBe(first);
+  });
+
+  it("a conversation that could not be linked is tried again, on the way there and on the way back (R2-010, M1 r2)", async () => {
+    const links: string[] = [];
+    const io = sessionsOnSpare(links);
+    let broken = true;
+    const t = await start(
+      { ...USES, work: usage(0, 20, 5), spare: usage(null, 100, 3) },
+      atWork({
+        environments: SITE,
+        sessionsIo: {
+          ...io,
+          link: async (from, to) => {
+            if (broken) throw new Error("EIO");
+            await io.link(from, to);
+          },
+        },
+        threadEvents: { "thr-a": [{ seq: 1, type: "turn/completed", data: {}, createdAt: NOW - 60_000 } as LoggedEvent] },
+      }),
+    );
+    expect(await t.send("thr-a")).toMatchObject({ action: "wait", reason: expect.stringMatching(/conversación/) });
+    broken = false;
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect(links.length).toBeGreaterThan(0);
+    links.length = 0;
+    broken = true;
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    // Archived meanwhile, and back: its conversation comes back all the same (R2-009).
+    await t.h.harness.behavior.emitThreadEvent("thread.archived" as never, { thread: thread({ id: "thr-a" }) } as never);
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await settled();
+    // Its project's account is another: the one it was on is out of the project.
+    const at = await kvOf(t, "thread-accounts");
+    expect(at).toMatchObject({ left: { "thr-a": {} } });
+    const was = (at as { left: Record<string, { account: string }> }).left["thr-a"]!.account;
+    t.h.env.set("proj-1", [VAR(ownNote(was === "work" ? "default" : "work"))]);
+    expect(await t.send("thr-a")).toMatchObject({ action: "wait", reason: expect.stringMatching(/conversación/) });
+    broken = false;
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect(links.length).toBeGreaterThan(0);
+    expect(await kvOf(t, "thread-accounts")).toMatchObject({ left: {} });
+  });
+
+  it("a late failure marks the account it ran on, not where its next attempt was placed (R2-001)", async () => {
+    let judging: Promise<void> | null = null;
+    const t = await start(USES, {
+      beforeThreadGet: async () => {
+        await judging;
+      },
+    });
+    await t.send("thread-1");
+    await t.active("thread-1");
+    t.use("spare", usage(null, 95, 3));
+    await t.refresh();
+    let go = () => {};
+    judging = new Promise<void>((resolve) => (go = resolve));
+    const failed = t.h.harness.behavior.emitThreadEvent("turn.failed", failure());
+    await settled();
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).not.toEqual(dir("spare"));
+    judging = null;
+    go();
+    await failed;
+    await settled();
+    expect((await t.health()).limites.map((l: { cuenta: string }) => l.cuenta)).toEqual(["spare"]);
+  });
+
+
+  it.each([null, NOW - HOUR])("a turn that meets limits on accounts with quota to spare goes round them ever more slowly, leaves them free and is never given up (H1 r2, R2-011, R4-005, R4-006; reset %s)", async (reset) => {
+    const t = await start();
+    const seen: string[] = [];
+    const run = async (i: number) => {
+      expect(await t.send("thread-1")).toEqual({ action: "proceed" });
+      seen.push((await t.envOf("thread-1"))[0] ?? "main");
+      await t.active("thread-1");
+      await t.h.harness.behavior.emitThreadEvent("turn.failed", limit(`creq_${i}`, reset));
+      await settled();
+      expect(t.h.retries).toHaveLength(i);
+    };
+    for (let i = 1; i <= 4; i += 1) await run(i);
+    expect(new Set(seen).size).toBe(4);
+    expect((await t.health()).limites).toEqual([]);
+    // Every one rests: the first, ten minutes.
+    const back = NOW + 10 * 60_000;
+    expect(
+      await t.h.harness.behavior.callRpc("provider-retry.v1.availability", { threadId: "thread-1", requestId: "creq_4" }),
+    ).toEqual({ kind: "blocked", retryAt: back });
+    expect(await t.send("thread-1")).toMatchObject({ action: "wait" });
+    expect(await t.send("thr-b")).toEqual({ action: "proceed" });
+    // Then again, and for longer: the fifth, 160 minutes.
+    t.at(11 * 60_000);
+    await t.refresh();
+    await run(5);
+    expect(seen[4]).toBe(seen[0]);
+    t.at(100 * 60_000);
+    await t.refresh();
+    await run(6);
+    expect(seen[5]).not.toBe(seen[0]);
+  });
+
+  it("threads of a project that fail together share one read of the accounts (R2-013, M3 r2)", async () => {
+    const t = await start();
+    const ids = ["thr-a", "thr-b", "thr-c", "thr-d"];
+    for (const id of ids) {
+      await t.send(id);
+      await t.active(id);
+    }
+    const before = t.h.usageCalls.length;
+    t.at(60_000);
+    await Promise.all(ids.map((threadId, i) => t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId, requestId: `creq_${i}` }))));
+    await settled();
+    expect(t.h.retries).toHaveLength(4);
+    expect(t.h.usageCalls.length - before).toBe(4);
+  });
+
+  it("a thread parked at a question keeps no seat while bb's list cannot be read (R2-015, L1 r2)", async () => {
+    let bad = false;
+    const t = await start(USES, {
+      threads: { "thr-a": { status: "active", hasPendingInteraction: true } as Partial<ThreadResponse> },
+      threadEvents: { "thr-a": [{ seq: 5, type: "x", data: {}, createdAt: NOW } as LoggedEvent] },
+      beforeThreadsList: async () => {
+        if (bad) throw new Error("HTTP 503");
+      },
+    });
+    await t.send("thr-a");
+    await t.active("thr-a");
+    t.at(16 * 60_000);
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 0, parked: ["thr-a"] });
+    bad = true;
+    t.at(21 * 60_000);
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 0, parked: ["thr-a"] });
+  });
+
+  it("in shadow, a turn held first is noted where it went (L4 r2)", async () => {
+    const out = usage(null, 100, 5, 100);
+    const t = await start({ main: out, spare: out, work: usage(100, 20, 90), default: usage(100, 20, 120) }, { settings: { balance: "shadow" } });
+    const rows = async () => JSON.parse((await t.h.harness.behavior.runCli(["shadow", "--json"])).stdout).filas;
+    expect(await t.send("thr-a")).toMatchObject({ action: "wait" });
+    t.use("work", usage(0, 20, 90));
+    await t.refresh();
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect(await rows()).toEqual([expect.objectContaining({ hilo: "thr-a", reglas: "work" })]);
+    // Held by the rules and by the calculation alike: no wait of its own (R3-018).
+    const told = JSON.parse((await t.h.harness.behavior.runCli(["shadow", "--json"])).stdout);
+    expect([told.esperasNuevas, told.esperasEvitadas]).toEqual([0, 0]);
+  });
+
+  // ---- The third review (Codex Astra r3, code-reviewer r3; 2026-12-25)
+
+  it.each([2, 3])("a variable set outside while this plugin's is being taken away is not deleted (R3-002; seen at read %i)", async (at) => {
+    let reads = 0;
+    const t = await start(HOME, atWork());
+    (t.h.harness as unknown as { sdk: { stub(n: string, f: unknown): void } }).sdk.stub(
+      "projects.machineEnvironment",
+      async ({ projectId }: { projectId: string }) => {
+        // The dispatch's read is the plugin's; that of the queue, or the last one before the delete, somebody else's.
+        reads += 1;
+        if (reads === at) t.h.env.set("proj-1", [VAR("a mano")]);
+        return { variables: t.h.env.get(projectId) ?? [], inheritedVariables: [] };
+      },
+    );
+    await t.send("thr-a");
+    await settled();
+    expect(reads).toBeGreaterThanOrEqual(at);
+    expect(notes(t)).toEqual(["a mano"]);
+  });
+
+  it("one project that bb does not answer for keeps no other from the default account (R3-012)", async () => {
+    let stuck: Promise<void> | null = null;
+    const out = usage(null, 100, 90, 100);
+    const t = await start({ ...HOME, work: out, default: out, spare: out }, { presetEnv: { "proj-1": [VAR(ownNote("work"))], "proj-2": [VAR(ownNote("work"))] } });
+    onDelete(t, async (land) => {
+      const first = stuck === null;
+      stuck ??= new Promise<void>(() => {});
+      if (first) await stuck;
+      land();
+    });
+    for (const [id, project] of [["thr-a", "proj-1"], ["thr-b", "proj-2"]] as const) {
+      expect(await t.send(id, undefined, project)).toMatchObject({ action: "wait" });
+      await settled();
+    }
+    expect([notes(t)?.length, notes(t, "proj-2")]).toEqual([1, []]);
+    expect(await t.send("thr-b", undefined, "proj-2")).toEqual({ action: "proceed" });
+  });
+
+  it("a hidden thread leaves its project's account when that one cannot run it, and only then (r3 6)", async () => {
+    const t = await start(USES, atWork());
+    expect(await t.envOf("thr-hidden")).toEqual(dir("work"));
+    t.use("work", usage(100, 100, 90, 100, 5));
+    await t.refresh();
+    expect(await t.envOf("thr-hidden")).toEqual(dir("spare"));
+    await t.active("thr-hidden", "proj-1", { visibility: "hidden" });
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await t.idle("thr-hidden");
+    expect(await t.envOf("thr-hidden")).toEqual([]);
+  });
+
+  it("with the usage unread since, an account goes back in at its reset, the last one (r3 2)", async () => {
+    const out = usage(100, 20, 90, 0, 1);
+    const t = await start({ main: out, spare: out, work: out, default: out });
+    for (const n of ["main", "spare", "work", "default"] as const)
+      t.use(n, { get limits() { throw new Error("HTTP 500"); } } as never);
+    t.at(HOUR - 5 * 60_000);
+    await t.refresh();
+    expect(await t.send("thr-a")).toMatchObject({ action: "wait" });
+    t.at(HOUR + 5 * 60_000);
+    await t.refresh();
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+  });
+
+  const refreshPass = async (t: Started) => {
+    const before = t.h.usageCalls.length;
+    const run = t.h.harness.behavior.runService("usage-refresh");
+    await vi.waitFor(() => expect(t.h.usageCalls.length).toBeGreaterThanOrEqual(before + 4));
+    for (let i = 0; i < 5; i++) await settled();
+    run.controller.abort();
+    await run.done;
+  };
+  it.each([
+    ["rate-limit", 1],
+    ["internal", 0],
+  ] as const)("a retry that waits is moved up when it waits for quota, not for a service that is down (r3 3; %s: %i)", async (category, moved) => {
+    const row: QueuedRow = { id: "r1", threadId: "thread-1", payload: { kind: "retry", attempt: 2, reason: "Provider unavailable", retryOfTurnRequestId: "creq_1" }, sendAt: NOW + 8 * 60_000, waitingOn: { kind: "time" }, createdAt: NOW - 10_000, model: "claude-opus-5-6" };
+    const err = { ...requested(), seq: 2, id: "e2", type: "provider/error", data: { message: "x", errorInfo: { category, providerCode: null, httpStatusCode: null } } } as LoggedEvent;
+    const t = await start(USES, { threads: { "thread-1": { status: "error" } }, queued: [row], threadEvents: { "thread-1": [requested(), err] } });
+    await refreshPass(t);
+    expect(t.h.deleted).toHaveLength(moved);
+  });
+
+  it("while a failure is judged provider-retry is told to wait (R3-010, r3 4)", async () => {
+    const t = await start();
+    await t.send("thread-1");
+    await t.active("thread-1");
+    const failed = t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1"));
+    const ask = () => t.h.harness.behavior.callRpc("provider-retry.v1.availability", { threadId: "thread-1", requestId: "creq_1" });
+    expect(((await ask()) as { kind: string }).kind).toBe("blocked");
+    await failed;
+    await settled();
+    expect(((await ask()) as { kind: string }).kind).toBe("ready");
+  });
+
+  it("a new message does not inherit the limits of the turn before (r3 5, R4-005)", async () => {
+    const t = await start();
+    for (let i = 1; i <= 4; i += 1) {
+      expect(await t.send("thread-1")).toEqual({ action: "proceed" });
+      await t.active("thread-1");
+      await t.h.harness.behavior.emitThreadEvent("turn.failed", limit(`creq_${i}`));
+      await settled();
+    }
+    expect(await t.send("thread-1")).toMatchObject({ action: "wait" });
+    // Its retry cancelled, the user writes.
+    t.h.retries.length = 0;
+    expect(await t.send("thread-1")).toEqual({ action: "proceed" });
+  });
+
+  it("a limit with quota to spare closes the account to that thread alone, and one that tells its reset closes it to all (R3-008, R3-009, R3-013)", async () => {
+    const t = await start({ ...USES, work: usage(40, 20, 90) });
+    await t.h.harness.behavior.runCli(["use", "proj-1", "work"]);
+    await t.send("thread-1");
+    await t.active("thread-1");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1"));
+    await settled();
+    expect((await t.health()).limites).toEqual([]);
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).not.toEqual(dir("work"));
+    await t.send("thr-b");
+    expect(await t.envOf("thr-b")).toEqual(dir("work"));
+    // Its session's own reset, two hours away: marked till then, not longer.
+    await t.active("thr-b");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", { ...limit("creq_b", NOW + 2 * HOUR), threadId: "thr-b" });
+    await settled();
+    expect((await t.health()).limites).toEqual([expect.objectContaining({ cuenta: "work" })]);
+    await t.send("thr-c");
+    expect(await t.envOf("thr-c")).not.toEqual(dir("work"));
+  });
+
+  it.each([null, "allowed"] as const)("a limit bb has no report of moves its turn at once (R3-011; report %s)", async (report) => {
+    const t = await start();
+    await t.send("thread-1");
+    await t.active("thread-1");
+    const event = failure();
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", {
+      ...event,
+      rateLimits: report === null ? null : { ...event.rateLimits!, status: report },
+    } as PluginTurnFailedEvent);
+    await settled();
+    expect(t.h.retries.map((r) => r.threadId)).toEqual(["thread-1"]);
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).not.toEqual(dir("spare"));
+  });
+
+  it("a conversation that cannot be linked holds its thread once, not every message (r3 7)", async () => {
+    const io = sessionsOnSpare([]);
+    const t = await start(
+      { ...USES, work: usage(0, 20, 5), spare: usage(null, 100, 3) },
+      atWork({
+        environments: SITE,
+        sessionsIo: { ...io, link: async () => { throw new Error("EACCES"); } },
+        threadEvents: { "thr-a": [{ seq: 1, type: "turn/completed", data: {}, createdAt: NOW - 60_000 } as LoggedEvent] },
+      }),
+    );
+    const asks: number[] = [];
+    for (let m = 0; m < 3; m += 1) {
+      let n = 1;
+      while (n < 20 && (await t.send("thr-a")).action !== "proceed") n += 1;
+      asks.push(n);
+      await t.active("thr-a");
+      await t.idle("thr-a");
+    }
+    expect(asks[0]).toBeGreaterThan(1);
+    expect(asks.slice(1)).toEqual([1, 1]);
+  });
+
+  it("a turn that stood still before a reload gives its seat up at once (R3-021)", async () => {
+    const t = await start(USES, {
+      threads: { "thr-a": { status: "active", hasPendingInteraction: true } as Partial<ThreadResponse> },
+      threadEvents: { "thr-a": [{ seq: 5, type: "x", data: {}, createdAt: NOW - HOUR } as LoggedEvent] },
+      kvPreset: placedBy("on", "spare"),
+    });
+    await settled();
+    await t.refresh();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 0, parked: ["thr-a"] });
+  });
+
+  it("only the latest accounts are kept, to fit in bb's storage (R3-015)", async () => {
+    const threads = Object.fromEntries(
+      Array.from({ length: 900 }, (_, i) => [`thr-${i}`, { account: "work", projectId: "proj-1", lastTurnAt: NOW - (i + 1) * 60_000, movedAt: null }]),
+    );
+    const t = await start(USES, { kvPreset: { "thread-accounts": { by: "on", threads, left: {} } } });
+    await t.send("thr-new");
+    await settled();
+    const kept = Object.keys(((await kvOf(t, "thread-accounts")) as { threads: object }).threads);
+    expect([kept.length, kept.includes("thr-new"), kept.includes("thr-0"), kept.includes("thr-899")]).toEqual([500, true, true, false]);
+  });
+
+  // ---- The check of the third review's fixes (Codex Astra r4; 2026-12-25)
+
+  it("a turn let go by the rules just before the calculation comes on runs on the account its seat was on (R4-002)", async () => {
+    const t = await start(HOME, atWork({ settings: { balance: "rules" } }));
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    expect((await t.seatsOf()).work).toMatchObject({ reserved: 1 });
+    await t.h.harness.behavior.setSettings({ balance: "on" });
+    await opened(t);
+    expect(await t.envOf("thr-a")).toEqual(dir("work"));
+    await t.active("thr-a");
+    expect((await t.seatsOf()).work).toMatchObject({ running: 1, reserved: 0 });
+    // And its failure is that account's (R5-002).
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", { ...failure(), threadId: "thr-a" });
+    await settled();
+    expect((await t.health()).limites.map((l: { cuenta: string }) => l.cuenta)).not.toContain("main");
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).not.toEqual(dir("work"));
+  });
+
+  it("the default account gets a project's conversations as its variable goes (R4-003)", async () => {
+    const links: string[] = [];
+    const t = await start(HOME, { presetEnv: { "proj-1": [VAR(ownNote("spare"))] }, environments: SITE, sessionsIo: sessionsOnSpare(links) });
+    await opened(t);
+    expect(links.filter((to) => !to.startsWith(ACCOUNTS)).length).toBeGreaterThan(0);
+  });
+
+  it.each(["read", "delete"])("a %s bb never answers for keeps the project's own next try no longer than its limit (R4-004)", async (what) => {
+    const out = usage(null, 100, 90, 100);
+    const t = await start({ ...HOME, work: out, default: out, spare: out }, atWork());
+    const stub = (n: string, f: unknown) => (t.h.harness as unknown as { sdk: { stub(n: string, f: unknown): void } }).sdk.stub(n, f);
+    const hung = new Promise<never>(() => {});
+    let calls = 0;
+    if (what === "delete") onDelete(t, async (land) => ((calls += 1) === 1 ? hung : land()));
+    else
+      stub("projects.machineEnvironment", async ({ projectId }: { projectId: string }) => {
+        // The dispatch's read answers; the one before the delete, not.
+        if ((calls += 1) === 2) return hung;
+        return { variables: t.h.env.get(projectId) ?? [], inheritedVariables: [] };
+      });
+    vi.useFakeTimers();
+    try {
+      const flush = () => vi.advanceTimersByTimeAsync(50);
+      const first = t.send("thr-a");
+      await flush();
+      expect(await first).toMatchObject({ action: "wait" });
+      await vi.advanceTimersByTimeAsync(DISPATCH_LIMIT_MS + 100);
+      const second = t.send("thr-a");
+      await flush();
+      await second;
+      await flush();
+      expect(notes(t)).toEqual([]);
+      const third = t.send("thr-a");
+      await flush();
+      expect(await third).toEqual({ action: "proceed" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a thread never placed that «Send now» sent elsewhere leaves that account when it fails there (R4-008)", async () => {
+    const t = await start({ ...USES, work: usage(100, 100, 90, 100, 5) }, atWork());
+    expect(await t.envOf("thread-1")).toEqual(dir("spare"));
+    await t.active("thread-1");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1"));
+    await settled();
+    expect(t.h.retries).toHaveLength(1);
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).not.toEqual(dir("spare"));
+  });
+
+  it("a limit on an account whose read failed since closes it to all: the read of before says nothing (R4-009)", async () => {
+    const t = await start();
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).toEqual(dir("spare"));
+    await t.active("thread-1");
+    t.at(60_000);
+    t.use("spare", { get limits() { throw new Error("HTTP 500"); } } as never);
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1"));
+    await settled();
+    expect((await t.health()).limites.map((l: { cuenta: string }) => l.cuenta)).toEqual(["spare"]);
+  });
+
+  it("bb's answer failing, a variable set outside is still known to be (R4-010)", async () => {
+    let bad = false;
+    const t = await start(USES, { kvPreset: placedBy("on", "work"), presetEnv: { "proj-1": [VAR("a mano")] }, beforeEnvRead: async () => {
+      if (bad) throw new Error("HTTP 503");
+    } });
+    expect(await t.envOf("thr-b")).toEqual([]);
+    bad = true;
+    expect(await t.envOf("thr-a")).toEqual([]);
+  });
+
+  it("a week that ends when it was to leaves a session's mark as it is (R4-011)", async () => {
+    const t = await start({ ...USES, work: usage(50, 85, 1, 0, 3), default: usage(50, 85, 1, 0, 3) }, { settings: { balance: "rules" }, presetEnv: { "proj-1": [VAR(ownNote("work"))] } });
+    await t.send("thread-1");
+    await t.active("thread-1");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1", NOW + 3 * HOUR));
+    await settled();
+    const marked = (await t.health()).limites.map((l: { cuenta: string }) => l.cuenta);
+    expect(["work", "default"]).toContain(marked[0]);
+    t.at(HOUR + 60_000);
+    t.use("work", usage(100, 0, 169, 0, 3));
+    t.use("default", usage(100, 0, 169, 0, 3));
+    await t.refresh();
+    expect((await t.health()).limites.map((l: { cuenta: string }) => l.cuenta)).toEqual(marked);
+  });
+
+  it.each([
+    [true, null],
+    [false, "main"],
+  ] as const)("in shadow the default account counts only if the calculation could use it (R4-012; inherited variable %s)", async (inherited, chosen) => {
+    const out = usage(null, 100, 90, 100);
+    const t = await start({ ...HOME, work: usage(0, 20, 90), default: out, spare: out }, atWork({ settings: { balance: "shadow" } }));
+    (t.h.harness as unknown as { sdk: { stub(n: string, f: unknown): void } }).sdk.stub(
+      "projects.machineEnvironment",
+      async ({ projectId }: { projectId: string }) => ({
+        variables: t.h.env.get(projectId) ?? [],
+        inheritedVariables: inherited ? [VAR("heredada")] : [],
+      }),
+    );
+    await t.send("thr-a");
+    const [row] = JSON.parse((await t.h.harness.behavior.runCli(["shadow", "--json"])).stdout).filas;
+    expect(row.calculo === "main").toBe(chosen === "main");
+  });
+
+  // ---- The second check (Codex Astra r5; 2026-12-25)
+
+  it("a limit on the project's own account, its thread never placed («Send now»), is that account's (R5-004)", async () => {
+    const t = await start(USES, atWork());
+    await t.h.harness.behavior.runCli(["use", "proj-1", "work"]);
+    expect(await t.envOf("thread-1")).toEqual(dir("work"));
+    await t.active("thread-1");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1"));
+    await settled();
+    expect(t.h.retries).toHaveLength(1);
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).not.toEqual(dir("work"));
+  });
+
+  it("asked again before it starts, a thread keeps the only seat of its account, which is its own", async () => {
+    const t = await start(USES, { settings: { seatsMax: 1 } });
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+  });
+
+  it("a retry held in the queue keeps its accounts at rest too", async () => {
+    const t = await start();
+    for (let i = 1; i <= 4; i += 1) {
+      await t.send("thread-1");
+      await t.active("thread-1");
+      await t.h.harness.behavior.emitThreadEvent("turn.failed", limit(`creq_${i}`));
+      await settled();
+    }
+    const asked = await t.h.harness.registrations.hooks["message.dispatch"]!(
+      makeMessageDispatchHookContext({
+        thread: thread({ id: "thread-1", projectId: "proj-1" }),
+        input: { text: "hola", blocks: [] } as never,
+        requestedExecution: { providerId: "claude-code", model: "claude-opus-5-6" },
+        attempt: "start-turn",
+        queuedMessages: [{ payload: { kind: "retry" } }] as never,
+      }),
+    );
+    expect(asked).toMatchObject({ action: "wait" });
+  });
+
+  it("a hidden turn under way before a reload keeps its seat with the calculation on (R5-003)", async () => {
+    const t = await start(USES, atWork({ threads: { "thr-hidden": { status: "active", visibility: "hidden" } as Partial<ThreadResponse> } }));
+    expect((await t.seatsOf()).work).toMatchObject({ running: 1 });
+  });
+
+  it("a project's conversations not linked, its variable stays a few tries more, then goes (R5-005)", async () => {
+    const io = sessionsOnSpare([]);
+    const t = await start(HOME, {
+      presetEnv: { "proj-1": [VAR(ownNote("spare"))] },
+      environments: SITE,
+      sessionsIo: { ...io, link: async () => { throw new Error("EACCES"); } },
+    });
+    await t.send("thr-0");
+    await settled();
+    expect(notes(t)).toEqual([ownNote("spare")]);
+    for (let i = 1; i < 20 && notes(t)!.length > 0; i += 1) {
+      await t.send(`thr-${i}`);
+      await settled();
+    }
+    expect(notes(t)).toEqual([]);
+  });
+
+  it("in shadow the seats are the ones there would be with the calculation on (R5-006)", async () => {
+    // By the rules an idle account takes one thread more than seatsMax.
+    const out = usage(null, 100, 90, 100);
+    const t = await start({ main: out, work: out, default: out, spare: usage(null, 5, 100) }, { presetEnv: { "proj-1": [VAR(ownNote("spare"))] }, settings: { balance: "shadow", seatsMax: 1, seatsFollowLoad: true } });
+    const capacity = (await t.seatsOf()).spare.capacity;
+    expect(capacity).toBe(2);
+    await t.send("thr-a");
+    await t.active("thr-a");
+    await t.send("thr-b");
+    const { filas } = JSON.parse((await t.h.harness.behavior.runCli(["shadow", "--json"])).stdout);
+    const of = (id: string) => filas.find((f: { hilo: string }) => f.hilo === id);
+    expect([of("thr-a").calculo, of("thr-b").calculo]).toEqual(["spare", null]);
+  });
+
+  it("in shadow a message cancelled while another plugin held it is not the next one (R5-007)", async () => {
+    const t = await start(USES, { settings: { balance: "shadow" } });
+    expect(await t.send("thr-a")).toEqual({ action: "proceed" });
+    await t.h.harness.behavior.emitThreadEvent("message.cancelled" as never, { entry: { id: "q1", threadId: "thr-a", payload: { kind: "message" } } } as never);
+    await settled();
+    await t.send("thr-a", "claude-fable-5-2");
+    const { filas } = JSON.parse((await t.h.harness.behavior.runCli(["shadow", "--json"])).stdout);
+    // The cancelled one never ran: it is no turn of the comparison (R6-006).
+    expect(filas.map((f: { modelo: string }) => f.modelo)).toEqual(["Fable"]);
+  });
+
+  it.each([
+    [25, 0, 0, 0],
+    [25, 0, 24, 1],
+    [9, 0, 0, 0],
+  ])("a session's mark goes when the session and the week were reset ahead of time, not when the session alone ends (R5-008, R6-005; week %i; then session %i, week %i)", async (week, session, weekly, marks) => {
+    const t = await start({ ...USES, work: usage(100, week, 90, 0, 3) }, atWork({ settings: { balance: "on" } }));
+    await t.h.harness.behavior.runCli(["use", "proj-1", "work"]);
+    t.use("work", usage(50, week, 90, 0, 3));
+    await t.refresh();
+    await t.send("thread-1");
+    expect(await t.envOf("thread-1")).toEqual(dir("work"));
+    await t.active("thread-1");
+    t.use("work", usage(100, week, 90, 0, 3));
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1", NOW + 3 * HOUR));
+    await settled();
+    expect((await t.health()).limites).toHaveLength(1);
+    t.at(6 * 60_000);
+    t.use("work", usage(session, weekly, 90, 0, 3));
+    await t.refresh();
+    expect((await t.health()).limites).toHaveLength(marks);
+  });
+
+  // ---- The third check (Codex Astra r6; 2026-12-25)
+
+  it("the calculation turned on counts the hidden turns already under way (R6-001)", async () => {
+    const t = await start(USES, atWork({ settings: { balance: "shadow" } }));
+    await t.active("thr-hidden", "proj-1", { visibility: "hidden" });
+    expect((await t.seatsOf()).work?.running ?? 0).toBe(0);
+    await t.h.harness.behavior.setSettings({ balance: "on" });
+    await settled();
+    expect((await t.seatsOf()).work).toMatchObject({ running: 1 });
+  });
+
+  it("back to the rules, «Send now» brings the conversation back as well, also of a thread no dispatch placed (R6-002, R6-003)", async () => {
+    const links: string[] = [];
+    const t = await start({ ...USES, work: usage(100, 100, 90, 100, 5) }, atWork({ environments: SITE, sessionsIo: sessionsOnSpare(links) }));
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    await t.active("thr-a");
+    await t.idle("thr-a");
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await settled();
+    links.length = 0;
+    expect(await t.envOf("thr-a")).toEqual([]);
+    expect(links.filter((to) => to.startsWith(`${ACCOUNTS}/work`)).length).toBeGreaterThan(0);
+  });
+
+  it("a process killed after a limit moved the turn is retried once, and only once (R6-007)", async () => {
+    const killedAt = (requestId: string, attempt: number) => ({
+      ...failure({ requestId, attemptNumber: attempt }),
+      errorInfo: null,
+      rateLimits: null,
+    }) as PluginTurnFailedEvent;
+    const log = (requestId: string, seq: number): LoggedEvent[] => [
+      { ...requested(requestId), seq },
+      { ...requested(requestId), id: `x-${requestId}`, seq: seq + 1, type: "provider/error", data: { providerThreadId: "p", threadId: "thread-1", message: "Provider error", detail: "Claude Code process terminated by signal SIGKILL" } } as LoggedEvent,
+    ];
+    const events: Record<string, LoggedEvent[]> = {};
+    const t = await start(USES, { threadEvents: events });
+    await t.send("thread-1");
+    await t.active("thread-1");
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1"));
+    await settled();
+    expect(t.h.retries).toHaveLength(1);
+    for (const [i, id] of ["creq_2", "creq_3"].entries()) {
+      events["thread-1"] = log(id, 10 * (i + 1));
+      await t.send("thread-1");
+      await t.active("thread-1");
+      await t.h.harness.behavior.emitThreadEvent("turn.failed", killedAt(id, i + 2));
+      await settled();
+      expect(t.h.retries).toHaveLength(2);
+    }
   });
 });

@@ -6,7 +6,7 @@
 // version.
 import type { PlanInfo } from "./accounts.js";
 import { DAY_ZONE, zoneOffsetMs, type Pace } from "./pace.js";
-import type { Atasco, EsperaTeam } from "./atascos.js";
+import type { Atasco, Espera, EsperaTeam } from "./atascos.js";
 import { opusRoom, teamSpendsFirst, type AccountUsage, type UsageWindow } from "./policy.js";
 
 export const HEALTH_VERSION = 1;
@@ -58,6 +58,10 @@ export interface HealthReport {
   freno: boolean;
   /** Threads this plugin holds 10 min or more with another account free; null when the queue could not be read. */
   atascos: Atasco[] | null;
+  /** Every Claude thread's message that has waited 10 min or more, whoever holds it and with or without an account free (0.3.0, Aitor 2026-12-25); null when the queue could not be read. */
+  esperas: Espera[] | null;
+  /** Who chooses the account of a turn: the rules, the rules with the single calculation noted beside, or the calculation. */
+  balance: "rules" | "shadow" | "on";
   /** Opus and Sonnet turns this plugin holds for a Team seat, with the minutes (Aitor 2026-11-06); null when the queue could not be read. */
   esperandoTeam: EsperaTeam[] | null;
   /**
@@ -258,6 +262,10 @@ export function healthReport(input: {
   holdsBackground: boolean;
   /** See HealthReport.atascos. */
   atascos: Atasco[] | null;
+  /** See HealthReport.esperas. */
+  esperas?: Espera[] | null;
+  /** See HealthReport.balance. */
+  balance?: "rules" | "shadow" | "on";
   /** See HealthReport.esperandoTeam. */
   esperandoTeam: EsperaTeam[] | null;
   /** See HealthReport.sinSesion; `until` in ms. */
@@ -282,6 +290,8 @@ export function healthReport(input: {
     inicioDia: input.dayStartHour,
     freno: input.holdsBackground,
     atascos: input.atascos,
+    esperas: input.esperas ?? null,
+    balance: input.balance ?? "rules",
     esperandoTeam: input.esperandoTeam,
     sinSesion: (input.sinSesion ?? []).map((m) => ({
       cuenta: m.account,
@@ -441,6 +451,10 @@ export function healthText(report: HealthReport): string {
           (a) =>
             `atasco: ${a.cuenta} retiene ${a.hilo} (${a.modelo}) ${a.minutos} min; ${a.libres.length === 0 ? `sin cuenta libre para ${a.modelo}${a.vuelve === undefined ? "" : ` hasta ${a.vuelve}`}` : `libres: ${a.libres.join(", ")}`}${a.proyectoOcupado ? "; proyecto con otro hilo en marcha" : ""}`,
         )),
+    ...(report.esperas ?? []).map(
+      (e) =>
+        `espera: ${e.hilo} (${e.modelo ?? "sin modelo"}) ${e.minutos} min, la retiene ${e.quien}${e.motivo === undefined ? "" : `: ${e.motivo}`}`,
+    ),
     ...(report.esperandoTeam === null
       ? ["esperando Team: la cola no se pudo leer"]
       : report.esperandoTeam.map((e) => `esperando Team: ${e.hilo} (${e.modelo}) ${e.minutos} min`)),
