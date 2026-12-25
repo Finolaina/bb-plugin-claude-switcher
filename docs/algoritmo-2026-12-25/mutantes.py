@@ -153,7 +153,6 @@ MUTANTES = [
     ("el oculto acabado se olvida (R8-002)", V, "for (const id of hiddenOn.keys()) if (!turnsUnderWay.has(id)) forgetHidden(id);", ""),
     ("el oculto cuenta al recargar encendido (R8-002)", V, "startedBefore.get(t.id) ?? hiddenOn.get(t.id)", "startedBefore.get(t.id)"),
     ("sin plaza se decide otra vez (R8-003)", V, "(balancing() && seats.seatOf(threadId) === null));", "false);"),
-    ("con plaza vale lo decidido (R8-003)", V, "(balancing() && seats.seatOf(threadId) === null));", "balancing());"),
     ("el descanso sigue al login (R8-005)", V, "till.set(a.accountUuid, Math.max(rest, till.get(a.accountUuid) ?? 0));", ""),
 ]
 

@@ -351,6 +351,8 @@ interface HostOptions {
   /** queuedMessages.delete throws this (the row left the queue between list and delete); `landed`: bb removed the row first, and only its answer was lost. */
   deleteRowError?: { message: string; code?: string; status?: number; landed?: boolean };
   dirs?: () => string[];
+  /** Files that are otherwise as the plugin loads. */
+  files?: Record<string, string>;
   /** Accounts whose login store cannot be read (see fakes). */
   unreadable?: () => string[];
   /** Accounts whose refreshed login cannot be written back (see fakes). */
@@ -472,6 +474,7 @@ async function host(
     options.unwritable,
     options.storeGate,
   );
+  Object.assign(files, options.files);
   const { loginIo, logins, made, links } = fakeLoginIo(
     options.accountEntries ??
       (() =>
@@ -26195,7 +26198,7 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
   type Kv = { get(k: string): Promise<unknown> };
   const kvIn = (h: unknown) => (h as { bb: { storage: { kv: Kv } } }).bb.storage.kv;
   /** `loaded`: before the first refresh. */
-  async function start(uses: Uses = USES, options: HostOptions = {}, loaded: (kv: Kv, files: Record<string, string>) => void = () => {}) {
+  async function start(uses: Uses = USES, options: HostOptions = {}, loaded: (kv: Kv) => void = () => {}) {
     let clock = NOW;
     const now: Uses = { ...uses };
     const h = await host(
@@ -26212,7 +26215,8 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       h.files[`${ACCOUNTS}/${name}/.claude.json`] = JSON.stringify({
         oauthAccount: { accountUuid: `uuid-${name}`, emailAddress: `${name}@example.com`, organizationType: type },
       });
-    loaded(kvIn(h), h.files as Record<string, string>);
+    Object.assign(h.files, options.files);
+    loaded(kvIn(h));
     await h.harness.behavior.callRpc("accounts_refresh", null);
     // A turn this plugin asked to retry comes as bb sends it; anything else, as a message.
     const gone = new Map<string, number>();
@@ -27861,6 +27865,14 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     }
   });
 
+  it("told only as bb asked, with the calculation off since and no turn of it, the thread goes by its project again (R8-003)", async () => {
+    const t = await start({ ...USES, work: usage(100, 100, 90, 100, 5) }, atWork());
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    await t.h.harness.behavior.setSettings({ balance: "rules" });
+    await settled();
+    expect(await t.envOf("thr-a")).toEqual([]);
+  });
+
   it("a hidden turn's failure is of the account it was told to run on, though no dispatch placed it (R4-008)", async () => {
     const t = await start(USES, atWork());
     expect(await t.envOf("thread-1")).toEqual(dir("work"));
@@ -27891,18 +27903,16 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
 
   it("a thread's own rest on an account outlives the look that finds its login (R8-005)", async () => {
     const file = `${ACCOUNTS}/work/.claude.json`;
-    let known = "";
-    const t = await start({ ...USES, work: usage(40, 20, 90) }, {}, (_kv, files) => {
-      known = files[file]!;
-      files[file] = JSON.stringify({ oauthAccount: { emailAddress: "work@example.com", organizationType: "claude_team" } });
-    });
+    const login = (more: object) =>
+      JSON.stringify({ oauthAccount: { emailAddress: "work@example.com", organizationType: "claude_team", ...more } });
+    const t = await start({ ...USES, work: usage(40, 20, 90) }, { files: { [file]: login({}) } });
     await t.h.harness.behavior.runCli(["use", "proj-1", "work"]);
     await t.send("thread-1");
     await t.active("thread-1");
     expect(Object.keys(await t.seatsOf())).toContain("work");
     await t.h.harness.behavior.emitThreadEvent("turn.failed", limit("creq_1"));
     await settled();
-    t.h.files[file] = known;
+    t.h.files[file] = login({ accountUuid: "uuid-work" });
     await t.refresh();
     await t.send("thread-1");
     expect(await t.envOf("thread-1")).not.toEqual(dir("work"));
