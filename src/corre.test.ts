@@ -551,6 +551,22 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
     expect(w.table()).toEqual([]);
   });
 
+  it("a turn known only by the log to have ended is no longer told once another begins", async () => {
+    const w = world({ a: [...onSpare, completed(4, "t1")] });
+    w.now = at(3);
+    w.begins("a");
+    await w.pass();
+    const told = () =>
+      w.corre.differences(
+        w.corre.table(w.now, () => null, []),
+        new Map([["a", "spare"]]),
+        (x, y) => x === y,
+      );
+    expect(told()).toEqual([{ hilo: "a", turno: "t1", hoy: "spare", nueva: null }]);
+    w.begins("a");
+    expect(told()).toEqual([]);
+  });
+
   it("goes with its turn's end or its thread, never for missing from a list", async () => {
     const w = world({ a: onSpare, b: onAccount("b", "spare") });
     w.corre.listed("a", "proj-1", NOW);

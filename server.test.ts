@@ -27089,6 +27089,42 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect(told.corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
     });
 
+    it("while the seats are counted for the first time after a load, nothing is told either", async () => {
+      let go = () => {};
+      const hold = new Promise<void>((r) => (go = r));
+      // The first read is the count's.
+      let reads = 0;
+      const beforeEnvRead = async () => {
+        if ((reads += 1) === 1) await hold;
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("work") }, beforeEnvRead }));
+      expect((await t.health()).corre).toBeNull();
+      go();
+      await vi.waitFor(async () => expect((await t.health()).corre).not.toBeNull());
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+      expect(said(t)).toEqual([]);
+    });
+
+    it("two names of one login are one account", async () => {
+      const t = await start(USES, {
+        ...RULES,
+        dirs: () => ["spare", "work", "default", "twin"],
+        files: { [`${ACCOUNTS}/twin/.claude.json`]: JSON.stringify({ oauthAccount: { accountUuid: "uuid-work", emailAddress: "work@example.com", organizationType: "claude_team" } }) },
+        presetEnv: { "proj-1": [VAR(ownNote("work"))] },
+        threads: { "thr-a": active },
+        threadEvents: { "thr-a": onAccount("twin") },
+      });
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "twin")], diferencias: [] });
+    });
+
+    it("a turn not checked, its project on an account not found, is told on none", async () => {
+      const t = await start(USES, { ...RULES, presetEnv: { "proj-1": [VAR(ownNote("gone"))] }, threads: { "thr-a": active } });
+      await byHand(t);
+      expect((await t.health()).corre).toMatchObject({ tabla: [{ hilo: "thr-a", cuenta: null, estado: "sin comprobar" }], diferencias: [] });
+    });
+
     it("while the seats are counted again after a load that could not list the threads, nothing is told as not counted", async () => {
       let down = true;
       let hold: Promise<void> | null = null;

@@ -1980,7 +1980,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * and while they are counted again.
    */
   function correNow(): { tabla: Turno[]; diferencias: Diferencia[] } | null {
-    if (!underWayListed || !seatsReady || seatsCounting) return null;
+    if (!underWayListed || seatsCounting) return null;
     const tabla = corre.table(
       deps.now(),
       (projectId) => {
