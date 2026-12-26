@@ -155,7 +155,7 @@ import {
 } from "./src/usage-source-contract.js";
 import { toMeasurement, toResource } from "./src/usage-source.js";
 import { shareSessions, type SessionsIo } from "./src/sessions.js";
-import { Corre, readTurn, type Diferencia, type Turno } from "./src/corre.js";
+import { Corre, readTurn, type Asked, type Diferencia, type Turno, type TurnRead } from "./src/corre.js";
 import { Seats, capacityFor, isTeamSeat, seatCeiling } from "./src/seats.js";
 import { planRebalance, type RebalanceProject } from "./src/rebalance.js";
 import {
@@ -257,6 +257,10 @@ export const HOSTS_FRESH_MS = 10 * 60_000;
 export const AHEAD_FRESH_MS = 60_000;
 /** bb fails a dispatch whose checkpoint takes 10 s: the placement before a turn is left behind well before. */
 export const DISPATCH_LIMIT_MS = 3_000;
+/** The look at the turns under way in bb's log (see lookAtTurns) reads this many threads at once: 60 at once took 3.7 s, over the limit of each (2026-12-26). */
+const LOOK_AT_ONCE = 8;
+/** ... and lasts this long at most. */
+const LOOK_LIMIT_MS = 10_000;
 /** How long a rescue waits for the model of a turn that ended, its log unread. */
 export const MODEL_READ_LIMIT_MS = 60_000;
 /**
@@ -2022,6 +2026,28 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       return null;
     }
   }
+  /** One thread's turn in bb's log, till `end` at the latest; not asked for after it. */
+  async function readAsked(ask: Asked, end: AbortSignal): Promise<TurnRead> {
+    const why = "no answer in time";
+    if (end.aborted) return { kind: "unread", why };
+    const threadId = ask.hilo;
+    // One limit for all its reads, inside them: one that passes it leaves
+    // told what the ones before said (Codex R2-001).
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_resolve, reject) => {
+      const stop = () => reject(new Error(why));
+      timer = setTimeout(stop, DISPATCH_LIMIT_MS);
+      end.addEventListener("abort", stop, { once: true });
+    });
+    const read = await readTurn(
+      (args) => Promise.race([bb.sdk.threads.events.list({ ...args, threadId }), late]),
+      threadId,
+      ask.seen,
+      accountGiven,
+    );
+    clearTimeout(timer);
+    return read;
+  }
   /** The look at the turns under way, and the one asked for since it began (see askBannersAgain). */
   let correLooking: Promise<void> | null = null;
   let correNext: Promise<void> | null = null;
@@ -2029,6 +2055,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * Reads every turn under way in bb's log, and notes each new difference
    * once. The last step of a refresh, which it never fails. Asked while one
    * runs, it looks once more after it, at the turns of then (Codex R2-006).
+   * A thread it had no time for is told as any whose read failed.
    */
   function lookAtTurns(): Promise<void> {
     if (correLooking !== null)
@@ -2037,25 +2064,17 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         return lookAtTurns();
       }));
     correLooking = (async () => {
-      const reads = await Promise.all(
-        corre.asked().map(async (ask) => {
-          const threadId = ask.hilo;
-          // One limit for all its reads, inside them: one that passes it
-          // leaves told what the ones before said (Codex R2-001).
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const late = new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => reject(new Error("no answer in time")), DISPATCH_LIMIT_MS);
-          });
-          const read = await readTurn(
-            (args) => Promise.race([bb.sdk.threads.events.list({ ...args, threadId }), late]),
-            threadId,
-            ask.seen,
-            accountGiven,
-          );
-          clearTimeout(timer);
-          return { ...ask, read };
+      const left = corre.asked();
+      const reads: (Asked & { read: TurnRead })[] = [];
+      const end = new AbortController();
+      const timer = setTimeout(() => end.abort(), LOOK_LIMIT_MS);
+      await Promise.all(
+        Array.from({ length: LOOK_AT_ONCE }, async () => {
+          for (let ask = left.shift(); ask !== undefined; ask = left.shift())
+            reads.push({ ...ask, read: await readAsked(ask, end.signal) });
         }),
       );
+      clearTimeout(timer);
       corre.apply(reads, deps.now());
       const why = reads.flatMap(({ read }) => ("why" in read && read.why !== undefined ? [read.why] : []))[0];
       if (why !== undefined) warnOnce(`turns under way not read in bb's log (told as not checked): ${why}`);

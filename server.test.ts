@@ -27293,6 +27293,97 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect((await t.seatsOf()).work).toMatchObject({ running: 0 });
     });
 
+    /** `n` turns under way, each seen on work as it loaded, and bb's log answering through `gate` from then on. */
+    const many = async (n: number) => {
+      const ids = Array.from({ length: n }, (_, i) => `thr-${String(i).padStart(2, "0")}`);
+      const events = Object.fromEntries(ids.map((id) => [id, onAccount("work", id)]));
+      const bbLog = { gate: async (_threadId: string) => {}, asked: [] as string[] };
+      const t = await start(
+        USES,
+        atWork({
+          ...RULES,
+          threads: Object.fromEntries(ids.map((id) => [id, active])),
+          threadEvents: events,
+          beforeEvents: async (threadId, { types }) => {
+            if (!types?.some((type) => type === "turn/started" || type === "thread/identity")) return;
+            bbLog.asked.push(threadId);
+            await bbLog.gate(threadId);
+          },
+        }),
+      );
+      await byHand(t);
+      expect((await t.health()).corre.tabla).toEqual(ids.map((id) => visto(id, "work")));
+      bbLog.asked.length = 0;
+      return { t, ids, events, bbLog };
+    };
+    /** Runs the refresh by hand with bb's time in the test's hands; whether it was over at each of `ms`. */
+    const lookFor = async (t: Started, ms: number[]) => {
+      vi.useFakeTimers();
+      const over: boolean[] = [];
+      try {
+        let done = false;
+        const looking = byHand(t).then(() => (done = true));
+        let past = 0;
+        for (const at of ms) {
+          await vi.advanceTimersByTimeAsync(at - past);
+          past = at;
+          over.push(done);
+        }
+        await vi.advanceTimersByTimeAsync(60_000);
+        await looking;
+      } finally {
+        vi.useRealTimers();
+      }
+      return over;
+    };
+
+    it("reads eight threads at once at most, and all of them", async () => {
+      const { t, ids, bbLog } = await many(20);
+      let now = 0;
+      let most = 0;
+      bbLog.gate = async () => {
+        most = Math.max(most, (now += 1));
+        await new Promise((r) => setTimeout(r, 1));
+        now -= 1;
+      };
+      await byHand(t);
+      expect(most).toBe(8);
+      expect(bbLog.asked.toSorted()).toEqual(ids);
+    });
+
+    it("each thread's limit is counted from its own read: one that waited its turn behind hung ones is read", async () => {
+      const { t, ids, events, bbLog } = await many(9);
+      const last = ids[8]!;
+      bbLog.gate = (threadId) => (threadId === last ? new Promise((r) => setTimeout(r, 1_000)) : new Promise<never>(() => {}));
+      events[last] = [...events[last]!, logRows(at, last).completed(4, "t1")];
+      expect(await lookFor(t, [DISPATCH_LIMIT_MS + 900, DISPATCH_LIMIT_MS + 1_100])).toEqual([false, true]);
+      expect((await t.health()).corre.tabla).toEqual(ids.slice(0, 8).map((id) => visto(id, "work")));
+    });
+
+    it("bb's log hung for all, the look ends at 10 s and the refresh with it; what was not read is told as such, and read at the next", async () => {
+      const { t, ids, events, bbLog } = await many(40);
+      bbLog.gate = () => new Promise<never>(() => {});
+      // The last in line begins another turn.
+      const last = ids[39]!;
+      const own = logRows(at, last);
+      await t.idle(last);
+      await t.active(last);
+      events[last] = [...events[last]!, own.completed(4, "t1"), own.started(5, "t2")];
+      expect(await lookFor(t, [9_900, 10_100])).toEqual([false, true]);
+      // Four rounds of eight; the others not even asked for.
+      expect(new Set(bbLog.asked).size).toBe(32);
+      expect(bbLog.asked).not.toContain(last);
+      const unread = { hilo: last, turno: null, cuenta: "work", estado: "sin comprobar", desde: iso(NOW) };
+      expect((await t.health()).corre.tabla).toEqual([...ids.slice(0, 39).map((id) => visto(id, "work")), unread]);
+      // Its ten minutes run from here.
+      t.at(10 * MIN);
+      expect((await t.health()).corre.tabla.at(-1)).toEqual({ ...unread, cuenta: null, estado: "sin plaza" });
+      expect(t.h.harness.logEntries.map((e) => e.message)).toContain("turns under way not read in bb's log (told as not checked): no answer in time");
+      bbLog.gate = async () => {};
+      await byHand(t);
+      expect((await t.health()).corre.tabla.at(-1)).toEqual({ hilo: last, turno: "t2", cuenta: "work", estado: "visto", desde: iso(at(5)) });
+    });
+
     it("goes with its thread, and another provider's turn is not in it", async () => {
       const t = await start(USES, atWork({ threadEvents: { "thr-a": onAccount("spare") } }));
       await t.active("thr-a");
