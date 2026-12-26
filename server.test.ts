@@ -364,7 +364,7 @@ interface HostOptions {
   /** Rows another plugin queues once threads.list has answered (while the pass runs). */
   queueAfterList?: QueuedRow[];
   /** Runs before threads.events.list answers (a toggle flipped while the pass reads). */
-  beforeEvents?: (threadId: string) => Promise<void>;
+  beforeEvents?: (threadId: string, args: LogQuery) => Promise<void>;
   /** Runs before threads.get answers (a failure's look at its thread, outside the project's queue). */
   beforeThreadGet?: () => Promise<void>;
   /** Runs before threads.list answers (a list that never answers, Astra SEATS-R2-001). */
@@ -540,7 +540,7 @@ async function host(
               throw new Error(options.threadEventsError);
             // Refused before anything is read.
             listLog([], args);
-            await options.beforeEvents?.(threadId);
+            await options.beforeEvents?.(threadId, args);
             return listLog(options.threadEvents?.[threadId] ?? [], args);
           },
         },
@@ -26948,6 +26948,34 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
         vi.useRealTimers();
       }
       expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "spare")]);
+    });
+
+    it("another turn begun is told as such though where it runs is not answered in time: the limit is one for all its reads", async () => {
+      const events = { "thr-a": onAccount("work") };
+      let slow = false;
+      const beforeEvents = async (_threadId: string, { types }: LogQuery) => {
+        if (!slow) return;
+        if (types?.includes("turn/started")) await new Promise((r) => setTimeout(r, DISPATCH_LIMIT_MS - 1_000));
+        if (types?.includes("thread/identity")) await new Promise<never>(() => {});
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: events, beforeEvents }));
+      expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "work")]);
+      slow = true;
+      events["thr-a"] = [...events["thr-a"], log.completed(4, "t1"), log.identity(5), log.env(6, ownNote("spare")), log.started(7, "t2")];
+      vi.useFakeTimers();
+      let looked = false;
+      try {
+        const looking = byHand(t).then(() => (looked = true));
+        await vi.advanceTimersByTimeAsync(DISPATCH_LIMIT_MS + 100);
+        expect(looked).toBe(true);
+        await looking;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect((await t.health()).corre).toEqual({
+        tabla: [{ hilo: "thr-a", turno: "t2", cuenta: "work", estado: "sin comprobar", desde: iso(at(7)) }],
+        diferencias: [],
+      });
     });
 
     it("a turn whose seat is still being counted is not told as not counted", async () => {

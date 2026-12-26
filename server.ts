@@ -2005,12 +2005,20 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       const reads = await Promise.all(
         corre.asked().map(async (ask) => {
           const threadId = ask.hilo;
-          const read = await within(
-            readTurn((args) => bb.sdk.threads.events.list({ ...args, threadId }), threadId, ask.seen, accountGiven),
-            DISPATCH_LIMIT_MS,
-            `thread ${threadId}: its turn not read in bb's log`,
+          // One limit for all its reads, inside them: one that passes it
+          // leaves told what the ones before said (Codex R2-001).
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const late = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("no answer in time")), DISPATCH_LIMIT_MS);
+          });
+          const read = await readTurn(
+            (args) => Promise.race([bb.sdk.threads.events.list({ ...args, threadId }), late]),
+            threadId,
+            ask.seen,
+            accountGiven,
           );
-          return { ...ask, read: typeof read === "object" ? read.value : ({ kind: "unread", why: "no answer in time" } as const) };
+          clearTimeout(timer);
+          return { ...ask, read };
         }),
       );
       corre.apply(reads, deps.now());
