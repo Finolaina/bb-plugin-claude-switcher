@@ -24271,6 +24271,28 @@ describe("a turn that failed for want of a session on its machine (2026-11-10)",
     ]);
   });
 
+  it("... also while the pick is still being stored: a turn meanwhile does not move the project off it (0.3.5, R2-001)", async () => {
+    const h = await lostOnMac({ threadEvents: { "thread-1": lostLog("thread-1", "creq_1", NOT_LOGGED_IN) } });
+    const kv = (h as unknown as { bb: { storage: { kv: { set(key: string, value: unknown): Promise<void> } } } }).bb.storage.kv;
+    const write = kv.set.bind(kv);
+    let store = () => {};
+    const stored = new Promise<void>((resolve) => (store = resolve));
+    let waiting = false;
+    kv.set = async (key, value) => {
+      if (key === "pins") {
+        waiting = true;
+        await stored;
+      }
+      return write(key, value);
+    };
+    const picked = h.harness.behavior.runCli(["use", "Website", "default"]);
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    expect(await before(h, "thread-1", "proj-1")).toEqual({ action: "proceed" });
+    store();
+    expect((await picked).exitCode ?? 0).toBe(0);
+    expect(h.envSet.map((e) => e.projectId)).toEqual(["proj-1"]);
+  });
+
   it("moves a project whose thread waits on the account off it, and has bb retry the turn there at once (moveUpWait)", async () => {
     const h = await lostOnMac({
       threads: { "thread-1": { environmentId: "env-1" }, "thr-2": { status: "error", environmentId: "env-2" } },

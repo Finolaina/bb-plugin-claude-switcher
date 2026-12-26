@@ -3985,7 +3985,6 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           pinsAt.set(projectId, { account, at: deps.now() });
         }
         storePins();
-        await pinsWrites;
         // Picked by hand, an account without a session is taken as logged
         // in again, on every machine: nothing automatic holds the pick back,
         // and a turn that fails there for want of a session marks it anew
@@ -4057,6 +4056,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           );
       }
     }
+    // Said once kept: here and not above, where turns are placed meanwhile (Codex R2-001).
+    await pinsWrites;
     return { freed };
   }
 
