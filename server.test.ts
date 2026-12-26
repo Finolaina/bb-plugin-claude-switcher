@@ -26927,6 +26927,46 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       }, { timeout: 20_000, interval: 200 });
     }, 30_000);
 
+    it("a log that never answers for one turn holds the refresh no longer than its limit, and the others are looked at", async () => {
+      const events = { "thr-a": onAccount("spare"), "thr-b": onAccount("work") };
+      let hung = false;
+      const beforeEvents = async (threadId: string) => {
+        if (hung && threadId === "thr-a") await new Promise<never>(() => {});
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active, "thr-b": active }, threadEvents: events, beforeEvents }));
+      hung = true;
+      events["thr-b"] = [...events["thr-b"], log.completed(4, "t1")];
+      vi.useFakeTimers();
+      try {
+        const looking = byHand(t);
+        await vi.advanceTimersByTimeAsync(3 * DISPATCH_LIMIT_MS);
+        await looking;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "spare")]);
+    });
+
+    it("a turn whose seat is still being counted is not told as not counted", async () => {
+      let hold: Promise<void> | null = null;
+      let go = () => {};
+      const beforeEnvRead = async () => {
+        const held = hold;
+        hold = null;
+        await held;
+      };
+      const t = await start(USES, atWork({ ...RULES, threadEvents: { "thr-a": onAccount("spare") }, beforeEnvRead }));
+      hold = new Promise<void>((r) => (go = r));
+      const beginning = t.active("thr-a");
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "spare")], diferencias: [] });
+      go();
+      await beginning;
+      await settled();
+      expect((await t.health()).corre.diferencias).toEqual([{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: "spare" }]);
+    });
+
     it("a hidden turn is told too, by the rules compared with where it started", async () => {
       const hidden: Partial<ThreadResponse> = { ...active, visibility: "hidden" };
       const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": hidden }, threadEvents: { "thr-a": onAccount("work") } }));
