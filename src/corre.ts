@@ -69,21 +69,31 @@ const edgeRows = z
     ]),
   )
   .max(EDGES);
+const ofThread = z.object({ kind: z.literal("thread") });
+/** Asked for only to be there; what an object holds is dropped. */
+const there = z.union([z.string(), z.object({})]);
 const processRows = z
   .array(
     z.discriminatedUnion("type", [
       z.object({
         ...row,
         type: z.literal("thread/identity"),
+        scope: ofThread,
         data: z.object({ providerThreadId: z.string() }),
       }),
       z.object({
         ...row,
         type: z.literal("provider.env-resolved"),
+        scope: ofThread,
         data: z.object({
           providerThreadId: z.string(),
           entries: z.array(
-            z.object({ name: z.string(), reason: z.string().optional() }),
+            z.object({
+              name: z.string(),
+              source: there,
+              value: there,
+              reason: z.string().optional(),
+            }),
           ),
         }),
       }),

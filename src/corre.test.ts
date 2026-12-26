@@ -28,6 +28,8 @@ function bb(rows: LogRow[]) {
   };
   return { list, asked };
 }
+/** A variable of a process as bb notes it. */
+const VARIABLE = { name: "GIT_CONFIG_COUNT", source: { core: "machine-git" }, value: "valor-de-prueba" };
 type Seen = { turno: string; cuenta: string } | null;
 const read = (rows: LogRow[], seen: Seen = null) =>
   readTurn(bb(rows).list, "a", seen, accountOf);
@@ -265,8 +267,12 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
     ["entries not a list", { entries: { CLAUDE_CONFIG_DIR: "spare" } }],
     [
       "a reason that is no text",
-      { entries: [{ name: "CLAUDE_CONFIG_DIR", reason: 3 }] },
+      { entries: [{ ...VARIABLE, name: "CLAUDE_CONFIG_DIR", reason: 3 }] },
     ],
+    ["an entry with no name", { entries: [{ ...VARIABLE, name: undefined }] }],
+    ["an entry with no source", { entries: [{ ...VARIABLE, source: undefined }] }],
+    ["an entry with no value", { entries: [{ ...VARIABLE, value: undefined }] }],
+    ["an entry with an empty value", { entries: [{ ...VARIABLE, value: null }] }],
     ["no conversation", { providerThreadId: undefined }],
   ])(
     "never takes an environment of another shape for the default account's: %s",
@@ -277,9 +283,33 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
         { ...odd, data: { ...odd.data, ...data } },
         started(3, "t1"),
       ];
-      expect(await read(log)).toMatchObject(runs("t1", 3, null));
+      const told = await read(log);
+      expect(told).toEqual({ ...runs("t1", 3, null), why: expect.any(String) });
+      // No value of a variable goes out in the refusal.
+      expect(JSON.stringify(told)).not.toContain(VARIABLE.value);
     },
   );
+
+  it.each([
+    ["no scope", undefined],
+    ["a turn's scope", { kind: "turn", turnId: "t1" }],
+  ])("nor a process's row with %s", async (_what, scope) => {
+    for (const log of [
+      [identity(1), { ...env(2, null), scope }, started(3, "t1")],
+      [{ ...identity(1), scope }, env(2, null), started(3, "t1")],
+    ])
+      expect(await read(log)).toEqual({ ...runs("t1", 3, null), why: expect.stringContaining("scope") });
+  });
+
+  it("takes a source and a value as text or as an object, the two bb gives", async () => {
+    const odd = env(2, null);
+    for (const source of ["env", { core: "x" }])
+      for (const value of ["1", { masked: true }]) {
+        const entries = [{ name: "GIT_CONFIG_COUNT", source, value }];
+        const log = [identity(1), { ...odd, data: { ...odd.data, entries } }, started(3, "t1")];
+        expect(await read(log)).toEqual(runs("t1", 3, "main"));
+      }
+  });
 });
 
 describe("accountAt: any turn, open or closed", () => {

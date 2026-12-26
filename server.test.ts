@@ -26890,6 +26890,8 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       const [identity, environment, turn] = onAccount("spare") as [LoggedEvent, LoggedEvent, LoggedEvent];
       for (const events of [
         [identity, { ...environment, data: { providerThreadId: "p" } }, turn],
+        // Without the rest of what bb gives, not even with a name.
+        [identity, { ...environment, data: { providerThreadId: "p", entries: [{ name: "GIT_CONFIG_COUNT" }] } }, turn],
         [identity, environment, { ...turn, scope: { kind: "thread" } }],
       ]) {
         const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": events } }));
