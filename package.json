@@ -62,7 +62,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cron-parser": "^5.5.0",
-    "hono": "^4.13.12",
+    "hono": "^4.13.28",
     "oxlint": "^1.86.0",
     "tailwind-merge": "^3.4.0",
     "typescript": "^7.0.2",

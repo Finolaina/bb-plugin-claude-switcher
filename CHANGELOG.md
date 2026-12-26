@@ -13,6 +13,10 @@ project uses [Semantic Versioning](https://semver.org/).
   con las plazas que se cuentan hoy. Se mira en cada refresco, también en el
   que se pide a mano. De momento solo se mira: no cambia plazas ni cuentas.
 
+### Cambiado
+
+- `hono` 4.13.28 (solo desarrollo): quita el aviso GHSA-fchq-xxfc-3c5m.
+
 ## [0.3.5] - 2026-12-26
 
 ### Añadido
