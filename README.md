@@ -533,7 +533,7 @@ created or before a turn: `New project placed on account <name>[ (<model>)]` and
 `Moved to account <name> before the turn: <old> cannot run <model>` (or
 `is out of usage` without a preferred model, `is not logged in`), one for a move after a
 turn: `Switched ahead of the limit to <name>: <old> at <n>% of <window>`,
-and `Picked by hand` for your own picks. Every one goes to
+and `Picked by hand` and `Released by hand` for your own. Every one goes to
 `bb plugin logs claude-switcher`; every move of a project is also in
 **Settings → Claude Switcher** ("History", the last 100) and in
 `bb claude-switcher history`; the reason
@@ -796,7 +796,7 @@ is lost anyway: Calor sees the new account and stops ticking.
 `bb claude-switcher <command>`:
 
 ```sh
-bb claude-switcher list [--json]          # a line per account (ses, sem, preferred model, agotada hasta), projects by account; forecasts in --json
+bb claude-switcher list [--json]          # a line per account (ses, sem, preferred model, agotada hasta), projects by account, those pinned by hand and since when; forecasts in --json
 bb claude-switcher refresh [--json]       # query the usage endpoint now
 bb claude-switcher history [--json]       # every move of a project, latest first, and why
 bb claude-switcher seats [--json]         # seats of every account, who waits, and each usage sample with the seats taken then
@@ -804,7 +804,7 @@ bb claude-switcher health [--json]        # a stable read for other threads and 
 bb claude-switcher reserve <account> --id <x> --until <ISO with zone> [--json]   # hold a seat for a run outside bb (at most 12 h); fails with no free seat (exit 1), or with exit 75 while the seats are still being counted after a reload
 bb claude-switcher unreserve --id <x> [--json]   # end it; an id not held is no error
 bb claude-switcher unblock <account> [--json]   # take an account as back now: its refusal's veto, usage limits' marks and sessions lost go, and what waits is asked again
-bb claude-switcher use <project> <account | default>   # project id, or its name when unique; `default` unpins it
+bb claude-switcher use <project> <account | default>   # project id, or its name when unique; `default` unpins it (by its id, also one bb no longer has)
 bb claude-switcher rebalance [--apply] [--json]   # spread the projects with no thread at work over the usable Ultra accounts by their weekly (the plan; --apply moves them)
 bb claude-switcher shadow [--hours N] [--json] # with `balance` = shadow: where the rules ran each turn, and where the calculation would have
 bb claude-switcher spend [--json]         # the order of the accounts for an Opus turn, with `spendUntil` closed and open (changes nothing)

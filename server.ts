@@ -443,6 +443,8 @@ const KV_HANDLED_PROJECTS = "handled-projects";
 const KV_ADVICE = "advice-bases";
 /** The account each project was put on by hand (see pins), by project. */
 const KV_PINS = "pins";
+/** When each of them was picked and onto which account, by project. */
+const KV_PINS_AT = "pins-at";
 /** A stored basis of a banner (see adviceBasis). */
 const storedBasisSchema = z.object({
   projectId: z.string(),
@@ -578,6 +580,8 @@ const switchRecordSchema = z.object({
   to: z.string(),
   reason: z.string(),
 });
+/** One entry of KV_PINS_AT. */
+const pinnedAtSchema = z.object({ account: z.string(), at: switchRecordSchema.shape.at });
 const stateSchema = z.object({
   accounts: z.array(accountStateSchema),
   projects: z.array(projectStateSchema),
@@ -591,6 +595,10 @@ const stateSchema = z.object({
   bestAccount: z.string().nullable(),
   /** With balance = on, the account each thread runs on (its project's when it has none here). */
   threadAccounts: z.record(z.string(), z.string()).optional(),
+  /** The projects pinned by hand; only when there is one. `name` null: bb no longer has it; `since` null: pinned before 0.3.5. */
+  pinned: z
+    .array(z.object({ projectId: z.string(), name: z.string().nullable(), account: z.string(), since: z.number().nullable() }))
+    .optional(),
   /** Every move of a project, latest first (at most HISTORY_LIMIT). */
   history: z.array(switchRecordSchema),
   /** Per account, per window ("weekly" or a model's display name): how it stands at the pace measured. */
@@ -2595,6 +2603,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * holds until the account is out for real; see PlacementInput.pinned).
    */
   const pins = new Map<string, string>();
+  /** When, and onto which account: one of another account is of an earlier pick, and tells nothing. */
+  const pinsAt = new Map<string, z.infer<typeof pinnedAtSchema>>();
   try {
     const parsed = z
       .record(z.string(), z.string())
@@ -2607,12 +2617,31 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       `could not read the projects picked by hand; their next Opus turn is placed as any: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+  // Read apart: without them the pins stand, with no date (Codex R1-001).
+  try {
+    const stored = z.record(z.string(), z.unknown()).safeParse(await bb.storage.kv.get<unknown>(KV_PINS_AT));
+    for (const [projectId, value] of Object.entries(stored.data ?? {})) {
+      const at = pinnedAtSchema.safeParse(value);
+      if (at.success) pinsAt.set(projectId, at.data);
+    }
+  } catch (error) {
+    bb.log.warn(
+      `could not read when the projects were picked by hand: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const pinnedSince = (projectId: string): number | null => {
+    const picked = pinsAt.get(projectId);
+    return picked !== undefined && picked.account === pins.get(projectId) ? picked.at : null;
+  };
   let pinsWrites: Promise<void> = Promise.resolve();
   function storePins(): void {
     const snapshot = Object.fromEntries(pins);
+    for (const projectId of pinsAt.keys()) if (!pins.has(projectId)) pinsAt.delete(projectId);
+    const since = Object.fromEntries(pinsAt);
     pinsWrites = pinsWrites.then(async () => {
       try {
         await bb.storage.kv.set(KV_PINS, snapshot);
+        await bb.storage.kv.set(KV_PINS_AT, since);
       } catch (error) {
         bb.log.warn(
           `could not store the projects picked by hand: ${error instanceof Error ? error.message : String(error)}`,
@@ -3823,6 +3852,16 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       ...(balancing()
         ? { threadAccounts: Object.fromEntries([...placedThreads].map(([id, p]) => [id, p.account])) }
         : {}),
+      ...(pins.size === 0
+        ? {}
+        : {
+            pinned: [...pins].map(([projectId, account]) => ({
+              projectId,
+              name: projects.find((p) => p.id === projectId)?.name ?? null,
+              account,
+              since: pinnedSince(projectId),
+            })),
+          }),
       history,
       forecasts: forecasts(),
       login: loginStatus(),
@@ -3938,8 +3977,13 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         excursions.delete(projectId);
         // Any pick, the default account's too: it is the user's choice.
         freed = free && to === null;
+        const pinned = pins.get(projectId);
         if (freed) pins.delete(projectId);
-        else pins.set(projectId, to?.name ?? current.defaultAccountName);
+        else {
+          const account = to?.name ?? current.defaultAccountName;
+          pins.set(projectId, account);
+          pinsAt.set(projectId, { account, at: deps.now() });
+        }
         storePins();
         // Picked by hand, an account without a session is taken as logged
         // in again, on every machine: nothing automatic holds the pick back,
@@ -3951,9 +3995,13 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         const fromName = from.account ?? current.defaultAccountName;
         const toName = to?.name ?? current.defaultAccountName;
         measuredPick = collector.get(toName) !== undefined;
-        if (toName === fromName) return;
+        if (toName === fromName) {
+          // Where it was already: no move for the history, and still let go of.
+          if (freed && pinned !== undefined) bb.log.info(`project ${projectId}: released by hand, on ${toName} as it was`);
+          return;
+        }
         bb.log.info(
-          `project ${projectId}: picked by hand, ${fromName} → ${toName}`,
+          `project ${projectId}: ${freed ? "released" : "picked"} by hand, ${fromName} → ${toName}`,
         );
         await addHistory({
           at: deps.now(),
@@ -3961,7 +4009,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           projectId,
           from: fromName,
           to: toName,
-          reason: "Picked by hand",
+          reason: freed ? "Released by hand" : "Picked by hand",
         });
         // A turn already running on the old account fails there after the
         // pick: like after a switch, it runs again once on the picked account.
@@ -4008,6 +4056,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           );
       }
     }
+    // Said once kept: here and not above, where turns are placed meanwhile (Codex R2-001).
+    await pinsWrites;
     return { freed };
   }
 
@@ -10489,10 +10539,22 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           async run({ positionals }) {
             await discover();
             const s = await state();
-            const matches = s.projects.filter(
-              (p) =>
-                p.id === positionals.project || p.name === positionals.project,
-            );
+            // Pinned, and gone from bb since: only its pin is left, to let go
+            // of. Its id first, also when a project has it for a name.
+            const gone = pins.has(positionals.project) && !s.projects.some((p) => p.id === positionals.project);
+            if (gone && positionals.account === "default") {
+              pins.delete(positionals.project);
+              storePins();
+              await pinsWrites;
+              bb.log.info(`project ${positionals.project}: released by hand, no longer in bb`);
+              return { exitCode: 0, stdout: `${positionals.project} → default (unpinned)\n` };
+            }
+            const matches = gone
+              ? []
+              : s.projects.filter(
+                  (p) =>
+                    p.id === positionals.project || p.name === positionals.project,
+                );
             if (matches.length === 0) {
               throw new PluginCliError(
                 `Unknown project "${positionals.project}".`,

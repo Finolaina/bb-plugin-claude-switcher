@@ -382,6 +382,8 @@ interface HostOptions {
   threadEventsError?: string;
   /** Plugin storage answers every read with this error while the plugin loads. */
   kvReadError?: string;
+  /** Only this key cannot be read. */
+  kvReadErrorOf?: string;
   /** Plugin storage's delete throws this while the plugin loads. */
   kvDeleteError?: string;
   /** The seat history's writes of samples throw this while the plugin loads. */
@@ -800,6 +802,13 @@ async function host(
     fake.bb.storage.kv.get = async () => {
       throw new Error(options.kvReadError);
     };
+  }
+  if (options.kvReadErrorOf !== undefined) {
+    const read = fake.bb.storage.kv.get;
+    fake.bb.storage.kv.get = (async (key: string) => {
+      if (key === options.kvReadErrorOf) throw new Error("disk");
+      return read(key);
+    }) as typeof read;
   }
   const pluginDeps = {
     credentialIo,
@@ -24262,6 +24271,28 @@ describe("a turn that failed for want of a session on its machine (2026-11-10)",
     ]);
   });
 
+  it("... also while the pick is still being stored: a turn meanwhile does not move the project off it (0.3.5, R2-001)", async () => {
+    const h = await lostOnMac({ threadEvents: { "thread-1": lostLog("thread-1", "creq_1", NOT_LOGGED_IN) } });
+    const kv = (h as unknown as { bb: { storage: { kv: { set(key: string, value: unknown): Promise<void> } } } }).bb.storage.kv;
+    const write = kv.set.bind(kv);
+    let store = () => {};
+    const stored = new Promise<void>((resolve) => (store = resolve));
+    let waiting = false;
+    kv.set = async (key, value) => {
+      if (key === "pins") {
+        waiting = true;
+        await stored;
+      }
+      return write(key, value);
+    };
+    const picked = h.harness.behavior.runCli(["use", "Website", "default"]);
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    expect(await before(h, "thread-1", "proj-1")).toEqual({ action: "proceed" });
+    store();
+    expect((await picked).exitCode ?? 0).toBe(0);
+    expect(h.envSet.map((e) => e.projectId)).toEqual(["proj-1"]);
+  });
+
   it("moves a project whose thread waits on the account off it, and has bb retry the turn there at once (moveUpWait)", async () => {
     const h = await lostOnMac({
       threads: { "thread-1": { environmentId: "env-1" }, "thr-2": { status: "error", environmentId: "env-2" } },
@@ -26629,13 +26660,15 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(kept.threads["thr-a"]?.account).toBe("spare");
   });
 
-  it("... an answer to bb still being read as it is put right does not undo it: its limit is of where it runs (R3-002, O1)", async () => {
+  it.each([false, true])("... an answer to bb still being read as it is put right does not undo it: its limit is of where it runs (R3-002, O1; a variable set outside meanwhile: %s)", async (outside) => {
     let hang = false;
     let go = () => {};
     const beforeEnvRead = async () => {
       if (hang) await new Promise<void>((r) => (go = r));
     };
     const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")), beforeEnvRead }));
+    // Asked about before its turn began too: this answer has an account to undo it with.
+    if (outside) await t.envOf("thr-a");
     await t.active("thr-a");
     hang = true;
     const asked = t.envOf("thr-a");
@@ -26643,8 +26676,13 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     hang = false;
     await pass(t);
     expect(seatedOn(t)).toBe("spare");
+    if (outside) t.h.env.set("proj-1", [VAR("a mano")]);
     go();
     await asked;
+    await settled();
+    expect(await kvOf(t, "thread-accounts")).toMatchObject({ threads: { "thr-a": { account: "spare" } } });
+    // Out of this plugin's hands from here on: its failures too.
+    if (outside) return;
     await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thr-a" }));
     await settled();
     const met = t.h.harness.logEntries.map((l) => /^thread thr-a: its turn met a usage limit on (\w+)/.exec(l.message)?.[1]);
@@ -26972,6 +27010,62 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(await t.envOf("thr-a")).toEqual(dir("work"));
     await t.send("thr-a");
     expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+  });
+
+  it("`list` shows the projects pinned by hand, to which account and since when; let go of, it says so and they leave (26-dic: 19 nobody saw)", async () => {
+    const t = await start(USES, { dirs: () => ["spare", "work"], kvPreset: { pins: { "proj-gone": "work" } } });
+    const list = async () => (await t.h.harness.behavior.runCli(["list"])).stdout;
+    const cli = (...args: string[]) => t.h.harness.behavior.runCli(args);
+    t.at(60_000);
+    await cli("use", "proj-1", "spare");
+    const since = new Date(NOW + 60_000).toISOString();
+    expect(await list()).toContain(`\npinned by hand (2):\nproj-gone (no longer in bb) → work\nWebsite → spare · ${since}\n`);
+    expect(JSON.parse((await cli("list", "--json")).stdout).pinned).toEqual([
+      { projectId: "proj-gone", name: null, account: "work", since: null },
+      { projectId: "proj-1", name: "Website", account: "spare", since: NOW + 60_000 },
+    ]);
+    expect(await kvOf(t, "pins-at")).toEqual({ "proj-1": { account: "spare", at: NOW + 60_000 } });
+    expect((await cli("use", "proj-1", "default")).stdout).toBe("Website → default (unpinned)\n");
+    expect((await cli("history")).stdout).toMatch(/spare → main\tReleased by hand/);
+    // Pinned where it runs without it: no move to note, and said all the same.
+    await cli("use", "proj-1", "main");
+    await cli("use", "proj-1", "default");
+    await cli("use", "proj-1", "default");
+    expect(t.h.harness.logEntries.filter((l) => l.message === "project proj-1: released by hand, on main as it was")).toHaveLength(1);
+    // One bb no longer has is let go of by its id, and pinned to nothing.
+    expect((await cli("use", "proj-gone", "spare")).exitCode).toBe(1);
+    expect((await cli("use", "proj-gone", "default")).stdout).toBe("proj-gone → default (unpinned)\n");
+    expect(t.h.harness.logEntries.map((l) => l.message)).toContain("project proj-gone: released by hand, no longer in bb");
+    expect(await list()).not.toContain("pinned by hand");
+    expect([await kvOf(t, "pins"), await kvOf(t, "pins-at")]).toEqual([{}, {}]);
+  });
+
+  it("... and since when is kept over a reload", async () => {
+    const at = (account: string, ms: unknown) => ({ account, at: ms });
+    const since = async (pinsAt: object, options: HostOptions = {}) => {
+      const t = await start(USES, { kvPreset: { pins: { "proj-1": "spare" }, "pins-at": pinsAt }, ...options });
+      expect((await t.h.harness.behavior.runCli(["list"])).stdout).toMatch(/Website → spare/);
+      const pinned = JSON.parse((await t.h.harness.behavior.runCli(["list", "--json"])).stdout).pinned;
+      expect(pinned).toEqual([{ projectId: "proj-1", name: "Website", account: "spare", since: expect.toBeOneOf([null, NOW - 5]) }]);
+      return { t, since: pinned[0].since };
+    };
+    expect((await since({ "proj-1": at("spare", NOW - 5), "proj-2": at("work", 9e15) })).since).toBe(NOW - 5);
+    // Of an earlier pick, or no date at all: not told (R1-003, R3-004).
+    for (const other of [at("work", NOW - 5), at("spare", 9e15), at("spare", "ayer"), NOW - 5])
+      expect((await since({ "proj-1": other })).since).toBe(null);
+    // The dates not read: the pins stand, and the next pick keeps them (R1-001, R3-003).
+    const { t, since: unread } = await since({ "proj-1": at("spare", NOW - 5) }, { kvReadErrorOf: "pins-at" });
+    expect(unread).toBe(null);
+    expect((await t.h.harness.behavior.runCli(["use", "proj-2", "work"])).exitCode).toBe(0);
+    expect(await kvOf(t, "pins")).toEqual({ "proj-1": "spare", "proj-2": "work" });
+  });
+
+  it("... and one no longer in bb whose id is another project's name is the one let go of (R1-005)", async () => {
+    const t = await start(USES, { dirs: () => ["spare", "work"], kvPreset: { pins: { Website: "work", "proj-1": "spare" } } });
+    const cli = (...args: string[]) => t.h.harness.behavior.runCli(args);
+    expect((await cli("use", "Website", "spare")).exitCode).toBe(1);
+    expect((await cli("use", "Website", "default")).stdout).toBe("Website → default (unpinned)\n");
+    expect(await kvOf(t, "pins")).toEqual({ "proj-1": "spare" });
   });
 
   // ---- The review's findings (Codex Astra r1, code-reviewer r1; 2026-12-25)

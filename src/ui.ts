@@ -379,6 +379,8 @@ export function seatsText(seats: SeatsLike | undefined): string | null {
 interface ListInput {
   /** Per account: its seats and who waits for one (see src/seats.ts). */
   seats?: Readonly<Record<string, SeatsLike>>;
+  /** The projects pinned by hand (see State). */
+  pinned?: ReadonlyArray<{ projectId: string; name: string | null; account: string; since: number | null }>;
   defaultAccountName: string;
   preferredModel: string;
   accounts: ReadonlyArray<{
@@ -452,7 +454,7 @@ const LIST_LINE = 60;
  * `bb claude-switcher list` as text: one aligned line per account of at
  * most 60 characters (`ses`, `sem` but on a Team seat, the preferred
  * model, `agotada hasta …` when a window is full, LOCKED), then the
- * projects by account. The pace of each window is in `--json` only.
+ * projects by account and those pinned by hand. The pace of each window is in `--json` only.
  */
 export function listText(state: ListInput, now: number, timeZone?: string): string {
   const width = Math.min(
@@ -518,6 +520,10 @@ export function listText(state: ListInput, now: number, timeZone?: string): stri
   const projects = projectsByAccount(state).map(
     (g) => `${g.heading}: ${g.projects.map((p) => p.name).join(" · ")}`,
   );
+  const pinned = (state.pinned ?? []).map(
+    (p) =>
+      `${p.name ?? `${p.projectId} (no longer in bb)`} → ${p.account}${p.since === null ? "" : ` · ${new Date(p.since).toISOString()}`}`,
+  );
   const waiting = Object.entries(state.seats ?? {}).flatMap(([account, s]) =>
     s.queued.map((q, i) =>
       `${account}  #${i + 1}  ${q.threadId}${q.title === null ? "" : `  ${q.title}`}`,
@@ -529,6 +535,7 @@ export function listText(state: ListInput, now: number, timeZone?: string): stri
       "",
       "projects:",
       ...projects,
+      ...(pinned.length === 0 ? [] : ["", `pinned by hand (${pinned.length}):`, ...pinned]),
       ...(waiting.length === 0 ? [] : ["", "Waiting for a seat:", ...waiting]),
     ].join("\n") + "\n"
   );
