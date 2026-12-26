@@ -7151,6 +7151,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     if (why === "stay") return "es la elegida a mano para el proyecto";
     if (why === "best") return "su caché ya estaba fría";
     if (why === "expiring") return `${to} va a perder cuota en su reinicio`;
+    if (why === "sooner") return `${from} no va a perder cuota, y ${to} sí y se reinicia antes`;
     if (why === "risk") return `${from} iba a cortar el turno (sesión o semana a punto de agotarse)`;
     if (loggedOut(from)) return `${from} no tiene sesión iniciada`;
     const lost = sessionLostOn(from, projectId);

@@ -61,6 +61,8 @@ export interface Tuning {
   restMs: number;
   /** A thread with its cache warm moves for quota about to be lost only when it resets within this. */
   soonMs: number;
+  /** ... and off an account with nothing to spare, for one that has it, when that one resets within this. */
+  soonerMs: number;
 }
 
 export const TUNING: Tuning = {
@@ -73,6 +75,7 @@ export const TUNING: Tuning = {
   cacheMs: HOUR,
   restMs: HOUR,
   soonMs: 6 * HOUR,
+  soonerMs: 72 * HOUR,
 };
 
 export interface BalanceAccount {
@@ -107,6 +110,7 @@ export type Tier = "spare" | "tight" | "risky";
 
 export interface Score {
   account: string;
+  team: boolean;
   tier: Tier;
   /** Threads it takes to spend the account whole by its reset. */
   needed: number;
@@ -152,7 +156,7 @@ export function rankAccounts(
   const scores: Score[] = [];
   for (const { usage, threads, free, sessionPace, unknown } of accounts) {
     if (unknown === true && free > 0) {
-      scores.push({ account: usage.name, tier: "risky", needed: 0, threads, hours: WEEK_H, kept: 0, cutting: false });
+      scores.push({ account: usage.name, team: usage.team === true, tier: "risky", needed: 0, threads, hours: WEEK_H, kept: 0, cutting: false });
       continue;
     }
     if (free <= 0 || !isUsable(usage) || !canRunModel(usage, model)) continue;
@@ -181,6 +185,7 @@ export function rankAccounts(
       mayCut(usage, own?.usedPercent ?? 0, threads, rate, sessionPace ?? 0, needed, now, horizonH, t);
     scores.push({
       account: usage.name,
+      team: usage.team === true,
       tier: cuts(t.sessionHorizonH)
         ? "risky"
         : needed >= threads + 1
@@ -268,6 +273,8 @@ export type BalanceWhy =
   | "risk"
   /** Quota about to be lost elsewhere. */
   | "expiring"
+  /** Its account has nothing to spare, and another that has resets sooner. */
+  | "sooner"
   | "stay";
 
 export interface BalanceDecision {
@@ -282,6 +289,9 @@ export interface BalanceDecision {
  * Where a thread's turn runs. With its cache warm it stays, for moving reads
  * its whole context again, unless its account cannot take the turn or may cut
  * it, or another has quota it is about to lose: there that reading is free.
+ * Nor does it stay on an account with nothing to spare while an Ultra with
+ * quota to spare resets sooner. Never for a Team seat: its 5-hour session
+ * would cut more turns than the move saves (SIMULADOR.md, 26 December).
  */
 export function placeThread(
   accounts: readonly BalanceAccount[],
@@ -303,6 +313,12 @@ export function placeThread(
   if (place.movedAt !== null && now - place.movedAt < t.restMs) return stay;
   if (place.lastTurnAt === null || now - place.lastTurnAt >= t.cacheMs)
     return { account: best.account, why: "best", scores };
+  if (here.tier !== "spare") {
+    const sooner = scores.find(
+      (s) => s.tier === "spare" && !s.team && s.hours < here.hours && s.hours * HOUR <= t.soonerMs,
+    );
+    if (sooner !== undefined) return { account: sooner.account, why: "sooner", scores };
+  }
   const expiring = (s: Score) => s.tier === "spare" && s.hours * HOUR <= t.soonMs;
   return expiring(best) && !expiring(here)
     ? { account: best.account, why: "expiring", scores }

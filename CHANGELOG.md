@@ -6,6 +6,15 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-26
+
+### Cambiado
+
+- Con `balance = on`, un hilo activo deja una cuenta a la que no le sobra cuota
+  y va a la Ultra con sobrante que antes se reinicia, si es en menos de 72 h.
+  Antes se quedaba mientras no parara una hora. En el simulador se pierde un
+  6-16 % menos de cuota y se cortan un 19-24 % menos de turnos.
+
 ## [0.3.3] - 2026-12-26
 
 ### Arreglado

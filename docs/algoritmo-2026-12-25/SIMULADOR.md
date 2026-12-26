@@ -53,6 +53,32 @@ suma de todos los hilos; con la demanda por encima de lo que dan las cuentas, ni
 - Estas comparaciones se midieron antes de corregir cómo lee el simulador el ritmo de la sesión (0.3.1): entonces el
   cálculo elegido perdía 523, 143, 66, 148, 27 y 24. La tabla de arriba ya lleva la corrección.
 
+## Salir en caliente (0.3.4, 2026-12-26)
+
+Un hilo activo se quedaba en una cuenta sin sobrante aunque otra fuera a perder su cuota en un día. Suma de ocho demandas
+con el peso «mitad» (×0,7 a ×1,5) y cinco con el «normal» (×0,6 a ×1), dos semanas cada una; cuenta nuestra.
+
+| Peso | Criterio | Puntos perdidos | Turnos cortados | Traslados con caché caliente | Horas de espera |
+|---|---|---|---|---|---|
+| mitad | no sale (0.3.3) | 4.265 | 251 | 3.336 | 0 |
+|  | a la mejor, Team incluida | 3.925 | 221 | 6.533 | 0 |
+|  | solo a una Ultra, en menos de 48 h | 4.032 | 218 | 4.396 | 0 |
+|  | **solo a una Ultra, en menos de 72 h** | **4.002** | **190** | **4.950** | **0** |
+|  | solo a una Ultra, en menos de 96 h | 4.000 | 174 | 5.175 | 0 |
+| normal | no sale (0.3.3) | 1.618 | 335 | 1.428 | 2.348 |
+|  | a la mejor, Team incluida | 1.313 | 364 | 2.805 | 1.470 |
+|  | solo a una Ultra, en menos de 48 h | 1.415 | 309 | 1.756 | 1.659 |
+|  | **solo a una Ultra, en menos de 72 h** | **1.355** | **270** | **2.016** | **1.398** |
+|  | solo a una Ultra, en menos de 96 h | 1.353 | 340 | 2.249 | 1.276 |
+
+- Con la Team incluida suben los cortes con el peso normal: su sesión de 5 h no aguanta hilos que ya venían en marcha.
+  Las Team se gastan con los hilos nuevos y con los que llevan una hora parados.
+- 72 h es el único plazo de los probados que mejora las dos cosas con claridad en los dos pesos. Entre 48 y 96 h las
+  diferencias son del tamaño del ruido.
+- El precio: un 41-48 % más de traslados con la caché caliente, que vuelven a leer la conversación entera en la cuenta
+  que iba a perder la cuota.
+- Los proyectos fijados a mano no están en la simulación: ganan al cálculo.
+
 ## Lo que no ve
 
 Los turnos son los que hubo: no ve los que se habrían lanzado de haber más sitio. Las lecturas de uso llegan cada 5 min,
