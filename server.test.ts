@@ -26998,6 +26998,27 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect((await t.health()).corre.diferencias).toEqual([{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: "spare" }]);
     });
 
+    it("a turn that ended with no announcement while bb's list came is told as ended", async () => {
+      let clock = NOW;
+      const t = await start(
+        USES,
+        atWork({
+          ...RULES,
+          clock: () => clock,
+          threads: { "thr-a": active },
+          threadEvents: { "thr-a": [...onAccount("spare"), { ...log.completed(4, "t1"), createdAt: NOW + 500 }] },
+          beforeThreadsList: async () => {
+            clock = NOW + 1_000;
+          },
+        }),
+      );
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({
+        tabla: [],
+        diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: null }],
+      });
+    });
+
     it("a hidden turn is told too, by the rules compared with where it started", async () => {
       const hidden: Partial<ThreadResponse> = { visibility: "hidden" };
       const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": hidden }, threadEvents: { "thr-a": onAccount("work") } }));

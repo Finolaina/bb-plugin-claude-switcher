@@ -10832,6 +10832,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       // seedProjectModels; the archived ones are listed there).
       const latest = new Map<string, { id: string; updatedAt: number }>();
       const PAGE = 200;
+      // Before the list is asked for: a turn it shows may end while it comes
+      // (Codex R2-005).
+      const askedAt = deps.now();
       for (let offset = 0; ; offset += PAGE) {
         const page = await countTries("the threads", () =>
           bb.sdk.threads.list({
@@ -10866,7 +10869,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         if (!ended.has(t.id)) {
           turnsUnderWay.set(t.id, t.projectId);
           if (t.hidden && !hiddenOn.has(t.id) && !hiddenUnread.has(t.id)) hiddenUnread.set(t.id, {});
-          corre.listed(t.id, t.projectId, listedAt);
+          corre.listed(t.id, t.projectId, askedAt);
         }
       for (const id of hiddenOn.keys()) if (!turnsUnderWay.has(id)) forgetHidden(id);
       // Each project's account read once, all at once.
