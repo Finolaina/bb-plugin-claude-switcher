@@ -382,6 +382,8 @@ interface HostOptions {
   threadEventsError?: string;
   /** Plugin storage answers every read with this error while the plugin loads. */
   kvReadError?: string;
+  /** Only this key cannot be read. */
+  kvReadErrorOf?: string;
   /** Plugin storage's delete throws this while the plugin loads. */
   kvDeleteError?: string;
   /** The seat history's writes of samples throw this while the plugin loads. */
@@ -800,6 +802,13 @@ async function host(
     fake.bb.storage.kv.get = async () => {
       throw new Error(options.kvReadError);
     };
+  }
+  if (options.kvReadErrorOf !== undefined) {
+    const read = fake.bb.storage.kv.get;
+    fake.bb.storage.kv.get = (async (key: string) => {
+      if (key === options.kvReadErrorOf) throw new Error("disk");
+      return read(key);
+    }) as typeof read;
   }
   const pluginDeps = {
     credentialIo,
@@ -26993,7 +27002,7 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       { projectId: "proj-gone", name: null, account: "work", since: null },
       { projectId: "proj-1", name: "Website", account: "spare", since: NOW + 60_000 },
     ]);
-    expect(await kvOf(t, "pins-at")).toEqual({ "proj-1": NOW + 60_000 });
+    expect(await kvOf(t, "pins-at")).toEqual({ "proj-1": { account: "spare", at: NOW + 60_000 } });
     expect((await cli("use", "proj-1", "default")).stdout).toBe("Website → default (unpinned)\n");
     expect((await cli("history")).stdout).toMatch(/spare → main\tReleased by hand/);
     // Pinned where it runs without it: no move to note, and said all the same.
@@ -27004,14 +27013,37 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     // One bb no longer has is let go of by its id, and pinned to nothing.
     expect((await cli("use", "proj-gone", "spare")).exitCode).toBe(1);
     expect((await cli("use", "proj-gone", "default")).stdout).toBe("proj-gone → default (unpinned)\n");
+    expect(t.h.harness.logEntries.map((l) => l.message)).toContain("project proj-gone: released by hand, no longer in bb");
     expect(await list()).not.toContain("pinned by hand");
     expect([await kvOf(t, "pins"), await kvOf(t, "pins-at")]).toEqual([{}, {}]);
   });
 
   it("... and since when is kept over a reload", async () => {
-    const t = await start(USES, { kvPreset: { pins: { "proj-1": "spare" }, "pins-at": { "proj-1": NOW - 5, "proj-2": NOW } } });
-    const pinned = async () => JSON.parse((await t.h.harness.behavior.runCli(["list", "--json"])).stdout).pinned;
-    expect(await pinned()).toEqual([{ projectId: "proj-1", name: "Website", account: "spare", since: NOW - 5 }]);
+    const at = (account: string, ms: unknown) => ({ account, at: ms });
+    const since = async (pinsAt: object, options: HostOptions = {}) => {
+      const t = await start(USES, { kvPreset: { pins: { "proj-1": "spare" }, "pins-at": pinsAt }, ...options });
+      expect((await t.h.harness.behavior.runCli(["list"])).stdout).toMatch(/Website → spare/);
+      const pinned = JSON.parse((await t.h.harness.behavior.runCli(["list", "--json"])).stdout).pinned;
+      expect(pinned).toEqual([{ projectId: "proj-1", name: "Website", account: "spare", since: expect.toBeOneOf([null, NOW - 5]) }]);
+      return { t, since: pinned[0].since };
+    };
+    expect((await since({ "proj-1": at("spare", NOW - 5), "proj-2": at("work", 9e15) })).since).toBe(NOW - 5);
+    // Of an earlier pick, or no date at all: not told (R1-003, R3-004).
+    for (const other of [at("work", NOW - 5), at("spare", 9e15), at("spare", "ayer"), NOW - 5])
+      expect((await since({ "proj-1": other })).since).toBe(null);
+    // The dates not read: the pins stand, and the next pick keeps them (R1-001, R3-003).
+    const { t, since: unread } = await since({ "proj-1": at("spare", NOW - 5) }, { kvReadErrorOf: "pins-at" });
+    expect(unread).toBe(null);
+    expect((await t.h.harness.behavior.runCli(["use", "proj-2", "work"])).exitCode).toBe(0);
+    expect(await kvOf(t, "pins")).toEqual({ "proj-1": "spare", "proj-2": "work" });
+  });
+
+  it("... and one no longer in bb whose id is another project's name is the one let go of (R1-005)", async () => {
+    const t = await start(USES, { dirs: () => ["spare", "work"], kvPreset: { pins: { Website: "work", "proj-1": "spare" } } });
+    const cli = (...args: string[]) => t.h.harness.behavior.runCli(args);
+    expect((await cli("use", "Website", "spare")).exitCode).toBe(1);
+    expect((await cli("use", "Website", "default")).stdout).toBe("Website → default (unpinned)\n");
+    expect(await kvOf(t, "pins")).toEqual({ "proj-1": "spare" });
   });
 
   // ---- The review's findings (Codex Astra r1, code-reviewer r1; 2026-12-25)
