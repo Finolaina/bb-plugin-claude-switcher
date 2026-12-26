@@ -91,6 +91,29 @@ con el peso «mitad» (×0,7 a ×1,5) y cinco con el «normal» (×0,6 a ×1), d
   que iba a perder la cuota.
 - Los proyectos fijados a mano no están en la simulación: ganan al cálculo.
 
+## Las Team antes (2026-12-26, no se añade)
+
+Pregunta de Fable (hilo thr_2a857hgswg, 13:12): con sobrante en tres Team, ningún turno iba a ellas. El orden entre las que tienen
+sobrante es la fecha de reinicio, y delante había cuatro Ultra. Pero una Team solo da unos 10,5 puntos de semanal por sesión de 5 h:
+gastar 99 pide unas 47 h, así que su «último momento» llega antes que su reinicio. Se probó ordenar por esa holgura. Suma de 26
+demandas (17 con el peso «mitad», ×0,7 a ×1,5, y 9 con el «normal», ×0,6 a ×1); cuenta nuestra.
+
+| Peso | Variante | Perdido | Cortes | Mov. con caché |
+|---|---|---|---|---|
+| mitad | **como está (0.3.5)** | **7.844** | **507** | **10.704** |
+|  | holgura en las Team | 7.747 | 592 | 11.595 |
+|  | holgura en todas | 7.982 | 457 | 9.925 |
+|  | holgura en las Team y salir en caliente hacia una con menos de 2 hilos | 7.688 | 506 | 12.084 |
+| normal | **como está (0.3.5)** | **2.396** | **441** | **3.599** |
+|  | holgura en las Team | 2.355 | 440 | 3.737 |
+|  | holgura en todas | 2.373 | 538 | 3.900 |
+|  | holgura en las Team y salir en caliente hacia una con menos de 2 hilos | 2.307 | 479 | 4.603 |
+
+- La mejor quita entre un 2 y un 4 % de lo perdido, con más traslados. No se ha medido cuánto es azar. Lo que cambia es dónde se
+  pierde: en «mitad ×1», de 275 en Ultra y 368 en Team a 389 y 147. Sin más trabajo, lo que se gasta en una se deja de gastar en otra.
+- Lo que aguanta una Team, de las muestras del plugin del 19 al 26-dic: un hilo gasta de media 5-6 puntos de sesión por hora (3,6 el
+  25-dic). Con 1 hilo, 4,1 puntos por hora; con 2, 10,5 (52 en 5 h); con 3, 19,4 (97 en 5 h). Dos hilos caben; tres rozan el tope.
+
 ## Lo que no ve
 
 Los turnos son los que hubo: no ve los que se habrían lanzado de haber más sitio. Las lecturas de uso llegan cada 5 min,
