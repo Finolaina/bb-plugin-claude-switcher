@@ -26457,6 +26457,26 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(await goes("thr-d")).toEqual(dir("spare"));
   });
 
+  it("an account really called `default`, missed by one read and seen by the next, is pinned, not let go of", async () => {
+    let missed = 0;
+    const t = await start(
+      { ...USES, main: usage(null, 0, 168) },
+      { dirs: () => (missed-- > 0 ? ["spare", "work"] : ["spare", "work", "default"]) },
+    );
+    for (const reads of [1, 2, 3]) {
+      t.h.envSet.length = 0;
+      missed = reads;
+      const out = await t.h.harness.behavior.runCli(["use", "proj-1", "default"]);
+      expect(out.exitCode).toBe(0);
+      const own = t.h.envSet.at(-1)?.value === `${ACCOUNTS}/default`;
+      if (reads === 1) expect(own).toBe(true);
+      expect(await kvIn(t.h).get("pins")).toEqual(own ? { "proj-1": "default" } : {});
+      expect(out.stdout.includes("unpinned")).toBe(!own);
+      missed = 0;
+      await t.h.harness.behavior.runCli(["use", "proj-1", "work"]);
+    }
+  });
+
   it("a read where only the model's window went down is one that lags: the mark stands", async () => {
     const t = await start({ ...USES, spare: usage(null, 95, 3, 100) });
     await t.h.harness.behavior.runCli(["use", "proj-1", "spare"]);
