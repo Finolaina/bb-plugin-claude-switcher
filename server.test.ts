@@ -26699,10 +26699,13 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     const MIN = 60_000;
     /** The log's rows, each a second after the one before, from ten minutes ago. */
     const at = (seq: number) => NOW - 10 * MIN + seq * 1_000;
-    const log = logRows(at);
+    const log = logRows(at, "thr-a");
     const iso = (ms: number) => isoInZone(ms);
-    /** A process on `account`, its first turn under way. */
-    const onAccount = (account: string) => [log.identity(1), log.env(2, ownNote(account)), log.started(3, "t1")];
+    /** A process on `account`, the first turn of `hilo` under way. */
+    const onAccount = (account: string, hilo = "thr-a") => {
+      const own = logRows(at, hilo);
+      return [own.identity(1), own.env(2, ownNote(account)), own.started(3, "t1")];
+    };
     const visto = (hilo: string, cuenta: string) => ({ hilo, turno: "t1", cuenta, estado: "visto", desde: iso(at(3)) });
     const RULES = { settings: { balance: "rules" } };
     const active: Partial<ThreadResponse> = { status: "active" };
@@ -26778,7 +26781,7 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
         dispose();
         return { seen, corre };
       };
-      const told = await run({ "thr-a": onAccount("work"), "thr-b": onAccount("spare") });
+      const told = await run({ "thr-a": onAccount("work"), "thr-b": onAccount("spare", "thr-b") });
       const silent = await run({});
       expect(told.corre).toEqual({
         tabla: [visto("thr-a", "work")],
@@ -26865,7 +26868,7 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
         },
       });
       const before = await t.seatsOf();
-      Object.assign(events, { "thr-1": onAccount("spare"), "thr-2": onAccount("work") });
+      Object.assign(events, { "thr-1": onAccount("spare", "thr-1"), "thr-2": onAccount("work", "thr-2") });
       hold = new Promise<void>((r) => (go = r));
       const looking = byHand(t);
       await settled();
@@ -26898,7 +26901,7 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     });
 
     it("asks one event per turn at each refresh, and the process's once", async () => {
-      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active, "thr-b": active }, threadEvents: { "thr-a": onAccount("spare"), "thr-b": onAccount("work") } }));
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active, "thr-b": active }, threadEvents: { "thr-a": onAccount("spare"), "thr-b": onAccount("work", "thr-b") } }));
       const asked = () =>
         t.h.harness.sdk
           .callsTo("threads.events.list")
@@ -26928,14 +26931,14 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     }, 30_000);
 
     it("a log that never answers for one turn holds the refresh no longer than its limit, and the others are looked at", async () => {
-      const events = { "thr-a": onAccount("spare"), "thr-b": onAccount("work") };
+      const events = { "thr-a": onAccount("spare"), "thr-b": onAccount("work", "thr-b") };
       let hung = false;
       const beforeEvents = async (threadId: string) => {
         if (hung && threadId === "thr-a") await new Promise<never>(() => {});
       };
       const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active, "thr-b": active }, threadEvents: events, beforeEvents }));
       hung = true;
-      events["thr-b"] = [...events["thr-b"], log.completed(4, "t1")];
+      events["thr-b"] = [...events["thr-b"], logRows(at, "thr-b").completed(4, "t1")];
       vi.useFakeTimers();
       try {
         const looking = byHand(t);

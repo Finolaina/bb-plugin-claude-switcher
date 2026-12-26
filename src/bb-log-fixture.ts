@@ -30,12 +30,12 @@ export function listLog(rows: readonly LogRow[], args: LogQuery): LogRow[] {
   return args.limit === undefined ? found : found.slice(0, Number(args.limit));
 }
 
-/** The four kinds of row that tell where a turn runs, with the shape bb gives them (a real thread's log, 2026-12-26). */
-export function logRows(at: (seq: number) => number) {
+/** The four kinds of row that tell where a turn of `threadId` runs, with the shape bb gives them (a real thread's log, 2026-12-26). */
+export function logRows(at: (seq: number) => number, threadId: string) {
   const row = (seq: number, type: string, data: Record<string, unknown>, turnId?: string): LogRow => ({
-    id: `evt_${seq}`,
+    id: `evt_${threadId}_${seq}`,
     scope: turnId === undefined ? { kind: "thread" } : { kind: "turn", turnId },
-    threadId: "thr-a",
+    threadId,
     seq,
     createdAt: at(seq),
     type,
@@ -54,7 +54,7 @@ export function logRows(at: (seq: number) => number) {
             : [{ name: "CLAUDE_CONFIG_DIR", source: { core: "project-environment" }, reason, value: { masked: true } }]),
         ],
       }),
-    started: (seq: number, turnId: string) => row(seq, "turn/started", {}, turnId),
+    started: (seq: number, turnId: string, providerThreadId = "p") => row(seq, "turn/started", { providerThreadId }, turnId),
     completed: (seq: number, turnId: string, status = "completed") => row(seq, "turn/completed", { status }, turnId),
   };
 }

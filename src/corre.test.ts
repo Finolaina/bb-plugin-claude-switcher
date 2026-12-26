@@ -11,7 +11,7 @@ const NOW = 1_000_000_000_000;
 const MIN = 60_000;
 /** Each row a second after the one before. */
 const at = (seq: number) => NOW + seq * 1_000;
-const { identity, env, started, completed } = logRows(at);
+const { identity, env, started, completed } = logRows(at, "a");
 
 /** The account a process ran on, by the reason of its variable; undefined: not one of the known. */
 const accountOf: AccountOf = (entries) => {
@@ -30,7 +30,7 @@ function bb(rows: LogRow[]) {
 }
 type Seen = { turno: string; cuenta: string } | null;
 const read = (rows: LogRow[], seen: Seen = null) =>
-  readTurn(bb(rows).list, seen, accountOf);
+  readTurn(bb(rows).list, "a", seen, accountOf);
 const runs = (turno: string, seq: number, cuenta: string | null) => ({
   kind: "runs",
   turno,
@@ -94,6 +94,34 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
     ).toEqual(runs("t1", 4, "spare"));
   });
 
+  it("is of the conversation the turn began in: another's process is not its own", async () => {
+    expect(
+      await read([identity(1, "p"), env(2, "work", "p"), started(3, "t1", "q")]),
+    ).toEqual(runs("t1", 3, null));
+    expect(
+      await read([
+        identity(1, "p"),
+        env(2, "work", "p"),
+        identity(3, "q"),
+        env(4, "spare", "q"),
+        started(5, "t1", "q"),
+      ]),
+    ).toEqual(runs("t1", 5, "spare"));
+  });
+
+  it("is never read in another thread's rows", async () => {
+    const other = logRows(at, "b");
+    expect(
+      await read([other.identity(1), other.env(2, "work"), other.started(3, "t1")]),
+    ).toMatchObject({ kind: "unread", why: expect.stringContaining("threadId") });
+    expect(
+      await read([other.identity(1), other.env(2, "work"), started(3, "t1")]),
+    ).toEqual({
+      ...runs("t1", 3, null),
+      why: expect.stringContaining("threadId"),
+    });
+  });
+
   it("is not told while its environment is missing, there was no process, or the account is none of ours", async () => {
     for (const log of [
       [identity(1), started(3, "t1")],
@@ -124,12 +152,12 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
     const log = [identity(1), env(2, "spare"), started(3, "t1")];
     const same = bb(log);
     const seen = { turno: "t1", cuenta: "work" };
-    expect(await readTurn(same.list, seen, accountOf)).toEqual(
+    expect(await readTurn(same.list, "a", seen, accountOf)).toEqual(
       runs("t1", 3, "work"),
     );
     expect(same.asked).toHaveLength(1);
     const next = bb([...log, completed(4, "t1"), started(5, "t2")]);
-    expect(await readTurn(next.list, seen, accountOf)).toEqual(
+    expect(await readTurn(next.list, "a", seen, accountOf)).toEqual(
       runs("t2", 5, "spare"),
     );
     expect(next.asked).toHaveLength(2);
@@ -150,7 +178,7 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
       [299, 4, null],
     ] as const) {
       const log = bb(long(queries));
-      expect(await readTurn(log.list, null, accountOf)).toEqual(
+      expect(await readTurn(log.list, "a", null, accountOf)).toEqual(
         runs("t1", 9_000, cuenta),
       );
       expect(log.asked).toHaveLength(reads);
@@ -159,7 +187,7 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
 
   it("asks for no older page of a log that has none", async () => {
     const log = bb([env(2, "spare"), started(3, "t1")]);
-    await readTurn(log.list, null, accountOf);
+    await readTurn(log.list, "a", null, accountOf);
     expect(log.asked).toHaveLength(2);
   });
 
@@ -167,7 +195,7 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
     const down = async () => {
       throw new Error("HTTP 503");
     };
-    expect(await readTurn(down, null, accountOf)).toEqual({
+    expect(await readTurn(down, "a", null, accountOf)).toEqual({
       kind: "unread",
       why: "HTTP 503",
     });
@@ -177,7 +205,7 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
       args.types?.includes("thread/identity") === true
         ? down()
         : log.list(args);
-    expect(await readTurn(half, null, accountOf)).toEqual({
+    expect(await readTurn(half, "a", null, accountOf)).toEqual({
       ...runs("t1", 3, null),
       why: "HTTP 503",
     });
@@ -189,6 +217,11 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
     ["no seq", (row) => [{ ...row, seq: undefined }]],
     ["no time", (row) => [{ ...row, createdAt: "2026-12-26" }]],
     ["another type", (row) => [{ ...row, type: "turn/resumed" }]],
+    [
+      "no conversation",
+      (row) => [{ ...row, data: { ...row.data, providerThreadId: undefined } }],
+    ],
+    ["no thread", (row) => [{ ...row, threadId: undefined }]],
     ["more than asked", (row) => [row, row]],
     [
       "a turn of a tool call, not the thread's",
@@ -197,6 +230,7 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
   ])("refuses an answer of another shape: %s", async (_what, shape) => {
     const got = await readTurn(
       async () => shape(started(3, "t1")),
+      "a",
       { turno: "t1", cuenta: "spare" },
       accountOf,
     );
@@ -242,8 +276,10 @@ describe("accountAt: any turn, open or closed", () => {
       env(6, "work"),
       started(7, "t2"),
     ];
-    expect(await accountAt(bb(log).list, 3, accountOf)).toBe("spare");
-    expect(await accountAt(bb(log).list, 7, accountOf)).toBe("work");
+    const of = (seq: number) =>
+      accountAt(bb(log).list, "a", { seq, providerThreadId: "p" }, accountOf);
+    expect(await of(3)).toBe("spare");
+    expect(await of(7)).toBe("work");
   });
 });
 
@@ -266,6 +302,7 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
                 if (w.down) throw new Error("HTTP 503");
                 return listLog(w.logs[ask.hilo] ?? [], args);
               },
+              ask.hilo,
               ask.seen,
               accountOf,
             ),
@@ -282,7 +319,11 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
     };
     return w;
   }
-  const onSpare = [identity(1), env(2, "spare"), started(3, "t1")];
+  const onAccount = (hilo: string, account: string) => {
+    const log = logRows(at, hilo);
+    return [log.identity(1), log.env(2, account), log.started(3, "t1")];
+  };
+  const onSpare = onAccount("a", "spare");
 
   it("a turn that began is not checked, on the seat it had or its project's, till the log says where it runs", async () => {
     const w = world({ a: onSpare });
@@ -410,7 +451,8 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
   });
 
   it("a turn whose end was not announced goes as it is read, also long after and never seen; the one before it ends nothing", async () => {
-    const w = world({ a: onSpare, c: [completed(3, "t0")] });
+    const ofC = logRows(at, "c");
+    const w = world({ a: onSpare, c: [ofC.completed(3, "t0")] });
     w.begins("a");
     await w.pass();
     // Asked for after t0 ended: its own start is not in the log yet.
@@ -431,16 +473,16 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
       "c null null sin plaza",
     ]);
     w.logs.c = [
-      completed(3, "t0"),
-      started(5, "t1"),
-      completed(6, "t1", "failed"),
+      ofC.completed(3, "t0"),
+      ofC.started(5, "t1"),
+      ofC.completed(6, "t1", "failed"),
     ];
     await w.pass();
     expect(w.table()).toEqual(["b null null sin plaza"]);
   });
 
   it("goes with its turn's end or its thread, never for missing from a list", async () => {
-    const w = world({ a: onSpare, b: onSpare });
+    const w = world({ a: onSpare, b: onAccount("b", "spare") });
     w.corre.listed("a", "proj-1", NOW);
     w.begins("b");
     await w.pass();
@@ -452,7 +494,7 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
   });
 
   it("a read crossed by an announcement of its thread says nothing", async () => {
-    const w = world({ a: onSpare, b: onSpare });
+    const w = world({ a: onSpare, b: onAccount("b", "spare") });
     w.begins("a");
     w.begins("b");
     const reads = await w.reads();
@@ -470,7 +512,7 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
     async (...order) => {
       const w = world({
         a: onSpare,
-        b: [identity(1), env(2, "work"), started(3, "t1")],
+        b: onAccount("b", "work"),
       });
       // The plugin has each where the other runs.
       w.begins("a", "work");
@@ -482,18 +524,19 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
         "b null spare sin comprobar",
       ]);
       w.corre.apply(reads, w.now);
-            expect(w.table()).toEqual([
-        "a t1 spare visto",
-        "b t1 work visto",
-      ]);
+      expect(w.table()).toEqual(["a t1 spare visto", "b t1 work visto"]);
     },
   );
 
   it("is compared by thread and turn with what is counted now: only what was seen, or is known to have ended", async () => {
-    const w = world({ a: onSpare, b: onSpare, c: onSpare, e: onSpare });
+    const w = world(
+      Object.fromEntries(
+        ["a", "b", "c", "e"].map((hilo) => [hilo, onAccount(hilo, "spare")]),
+      ),
+    );
     for (const hilo of ["a", "b", "c", "d", "e"]) w.begins(hilo);
     await w.pass();
-    w.logs.e = [...onSpare, completed(4, "t1")];
+    w.logs.e = [...w.logs.e!, logRows(at, "e").completed(4, "t1")];
     await w.pass();
     const counted = new Map([
       ["a", "spare"],

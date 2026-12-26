@@ -32,7 +32,11 @@ export type AccountOf = (
 
 // What comes in another shape is refused whole, never read as a default: an
 // environment without entries would be the default account's.
-const row = { seq: z.int().nonnegative(), createdAt: z.number() };
+const row = {
+  threadId: z.string(),
+  seq: z.int().nonnegative(),
+  createdAt: z.number(),
+};
 const scope = z.object({
   kind: z.literal("turn"),
   turnId: z.string().min(1),
@@ -46,7 +50,10 @@ const edgeRows = z
         scope,
         // Set, it is a turn of a tool call, not the thread's (no Claude Code
         // turn has it in bb 0.51).
-        data: z.object({ parentToolCallId: z.undefined().optional() }),
+        data: z.object({
+          providerThreadId: z.string(),
+          parentToolCallId: z.undefined().optional(),
+        }),
       }),
       z.object({
         ...row,
@@ -80,23 +87,37 @@ const processRows = z
     ]),
   )
   .max(PAGE);
+/** bb's answer read as `schema`, every row of `hilo`; throws. */
+function rowsOf<T extends { threadId: string }>(
+  schema: z.ZodType<T[]>,
+  hilo: string,
+  answer: unknown,
+): T[] {
+  const rows = schema.parse(answer);
+  if (rows.some((r) => r.threadId !== hilo))
+    throw new Error("an answer of another shape (threadId: another thread)");
+  return rows;
+}
 
 /**
  * The account the process of a turn started on; null when the log does not
- * say (yet). `startedSeq`: the turn's `turn/started`, of an open turn or of
- * one closed since. Its process is the last identity before it, and its
- * environment the first after that identity, before or after the turn began,
- * and before the next identity; the ones that follow were asked for in the
- * middle, for the same process.
+ * say (yet). `started`: the turn's `turn/started`, of an open turn or of
+ * one closed since. Its process is the last identity before it, of the
+ * conversation the turn began in, and its environment the first after that
+ * identity, before or after the turn began, and before the next identity;
+ * the ones that follow were asked for in the middle, for the same process.
  */
 export async function accountAt(
   list: ListLog,
-  startedSeq: number,
+  hilo: string,
+  started: { seq: number; providerThreadId: string },
   accountOf: AccountOf,
 ): Promise<string | null> {
   let rows: z.infer<typeof processRows> = [];
   for (let page = 0; page <= OLDER_PAGES; page += 1) {
-    const older = processRows.parse(
+    const older = rowsOf(
+      processRows,
+      hilo,
       await list({
         types: ["thread/identity", "provider.env-resolved"],
         order: "desc",
@@ -106,9 +127,10 @@ export async function accountAt(
     );
     rows = [...older.sort((a, b) => a.seq - b.seq), ...rows];
     const own = rows
-      .filter((r) => r.type === "thread/identity" && r.seq < startedSeq)
+      .filter((r) => r.type === "thread/identity" && r.seq < started.seq)
       .at(-1);
     if (own !== undefined) {
+      if (own.data.providerThreadId !== started.providerThreadId) return null;
       for (const r of rows.slice(rows.indexOf(own) + 1)) {
         if (r.type === "thread/identity") return null;
         if (r.data.providerThreadId === own.data.providerThreadId)
@@ -147,12 +169,15 @@ const text = (error: unknown): string =>
  */
 export async function readTurn(
   list: ListLog,
+  hilo: string,
   seen: { turno: string; cuenta: string } | null,
   accountOf: AccountOf,
 ): Promise<TurnRead> {
   let edge: z.infer<typeof edgeRows>[number] | undefined;
   try {
-    [edge] = edgeRows.parse(
+    [edge] = rowsOf(
+      edgeRows,
+      hilo,
       await list({
         types: ["turn/started", "turn/completed"],
         order: "desc",
@@ -170,7 +195,9 @@ export async function readTurn(
   const turn = { kind: "runs", turno, desde: edge.createdAt } as const;
   if (seen?.turno === turno) return { ...turn, cuenta: seen.cuenta };
   try {
-    return { ...turn, cuenta: await accountAt(list, edge.seq, accountOf) };
+    const { providerThreadId } = edge.data;
+    const started = { seq: edge.seq, providerThreadId };
+    return { ...turn, cuenta: await accountAt(list, hilo, started, accountOf) };
   } catch (error) {
     return { ...turn, cuenta: null, why: text(error) };
   }

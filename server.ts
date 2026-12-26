@@ -2006,7 +2006,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         corre.asked().map(async (ask) => {
           const threadId = ask.hilo;
           const read = await within(
-            readTurn((args) => bb.sdk.threads.events.list({ ...args, threadId }), ask.seen, accountGiven),
+            readTurn((args) => bb.sdk.threads.events.list({ ...args, threadId }), threadId, ask.seen, accountGiven),
             DISPATCH_LIMIT_MS,
             `thread ${threadId}: its turn not read in bb's log`,
           );
