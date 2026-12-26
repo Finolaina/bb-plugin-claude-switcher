@@ -1993,17 +1993,19 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // A hidden turn has no seat by the rules: where it is taken to run. With
     // the calculation on it has one, or is not counted (Codex R2-002).
     const counted = new Map(balancing() ? [] : hiddenOn);
-    for (const { threadId } of seats.oldTurns(deps.now(), -Infinity))
+    const seated = new Set(seats.oldTurns(deps.now(), -Infinity).map((s) => s.threadId));
+    for (const threadId of seated)
       counted.set(threadId, seatName(seats.seatOf(threadId)!.account));
     return {
       tabla,
       diferencias: corre
         .differences(tabla, counted, (a, b) => seatKey(a) === seatKey(b))
-        // Its seat is still being counted; or it takes none by the rules,
-        // and where it is taken to run is not known.
+        // Its seat is still being counted; or it has none, by the rules, and
+        // where it is taken to run is not known (Codex R2-010).
         .filter(
           ({ hilo }) =>
-            !starting.has(hilo) && (balancing() || !hiddenUnread.has(hilo)),
+            !starting.has(hilo) &&
+            (balancing() || seated.has(hilo) || !hiddenUnread.has(hilo)),
         ),
     };
   }

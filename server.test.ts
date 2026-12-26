@@ -27252,6 +27252,20 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect((await t.health()).corre.diferencias).toEqual([{ hilo: "thr-a", turno: "t1", hoy: null, nueva: "work" }]);
     }, 30_000);
 
+    it("a hidden turn that keeps the seat it took with the calculation on is compared with it, back by the rules too", async () => {
+      const t = await start(USES, atWork({ threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("work") } }));
+      await t.send("thr-a");
+      await t.envOf("thr-a");
+      await t.active("thr-a", "proj-1", { visibility: "hidden" });
+      expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+      await t.h.harness.behavior.setSettings({ balance: "rules" });
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({
+        tabla: [visto("thr-a", "work")],
+        diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "spare", nueva: "work" }],
+      });
+    });
+
     it("goes with its thread, and another provider's turn is not in it", async () => {
       const t = await start(USES, atWork({ threadEvents: { "thr-a": onAccount("spare") } }));
       await t.active("thr-a");
