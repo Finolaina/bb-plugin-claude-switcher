@@ -457,7 +457,7 @@ export class Corre {
         const same = row.turno === null || row.turno === read.turno;
         row = {
           ...row,
-          ...(same ? {} : { reservada: null, fallo: null, avisado: null }),
+          ...(same ? {} : { reservada: null, fallo: null }),
           previo: null,
           turno: read.turno,
           seq: read.seq,

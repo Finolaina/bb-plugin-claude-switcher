@@ -451,6 +451,27 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
     expect(w.corre.endedTurn("a")).toBe("t1");
   });
 
+  it("... a turn as any other: the one before is no longer told as ended, and it is the last one known", async () => {
+    const w = world({ a: [...onSpare, completed(4, "t1")] });
+    w.begins("a");
+    await w.pass();
+    expect(w.corre.endedTurn("a")).toBe("t1");
+    w.held = [reserve("a", "main", at(5))];
+    w.logs.a = [...w.logs.a!, started(6, "t2")];
+    await w.pass();
+    expect(w.table()).toEqual(["a t2 spare visto"]);
+    expect(w.corre.endedTurn("a")).toBeUndefined();
+    // Read once, as a row; not again for its reservation.
+    expect(w.corre.asked(w.held)).toHaveLength(1);
+    // Its end, noted late, is not the end of the next.
+    w.corre.ends("a");
+    w.held = [];
+    w.begins("a");
+    w.logs.a = [...w.logs.a, completed(7, "t2")];
+    await w.pass();
+    expect(w.table()).toEqual(["a null work sin comprobar"]);
+  });
+
   it("... and with its account not told, on the reserved one for its ten minutes", async () => {
     const w = world({ a: [identity(1), started(3, "t1")] });
     w.held = [reserve("a", "main", NOW)];
