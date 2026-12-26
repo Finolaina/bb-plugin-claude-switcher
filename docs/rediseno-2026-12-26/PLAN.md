@@ -1,5 +1,7 @@
 # Plan: una sola fuente para saber en qué cuenta corre cada turno
 
+**Estado, 2026-12-26 19:36:** la entrega 2 está aplazada, sin construir ni instalar. Por qué, en `ronda-8/RESULTADO.md`.
+
 Decidido por Fable el 2026-12-26 a las 12:00 (hilo thr_2a857hgswg), con seis condiciones, después de la 0.3.4. Marcha fina,
 tope 8 rondas. Este plan se revisa antes de construir. Las cifras son cuenta nuestra.
 

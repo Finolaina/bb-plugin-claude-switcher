@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-claude-switcher",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "type": "module",
   "description": "See every Claude Code account's usage windows in bb, pick the account before a new thread's first message, start new projects on the best account and switch a project to another account when a turn hits a subscription limit.",
   "license": "MIT",
@@ -62,7 +62,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cron-parser": "^5.5.0",
-    "hono": "^4.13.12",
+    "hono": "^4.13.28",
     "oxlint": "^1.86.0",
     "tailwind-merge": "^3.4.0",
     "typescript": "^7.0.2",

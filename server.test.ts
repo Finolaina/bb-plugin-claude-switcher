@@ -33,6 +33,9 @@ import {
 import type { AccountsIo } from "./src/accounts.js";
 import { TOKEN_URL, type CredentialIo } from "./src/credentials.js";
 import type { LoginIo, LoginProcess } from "./src/login.js";
+import { Corre } from "./src/corre.js";
+import { listLog, logRows, type LogQuery, type LogRow } from "./src/bb-log-fixture.js";
+import { isoInZone } from "./src/health.js";
 import type { SessionsIo } from "./src/sessions.js";
 import {
   usageFetchMethod,
@@ -254,12 +257,7 @@ function fakeLoginIo(
 }
 
 /** A row of bb's raw thread log; `data` as bb stores it. */
-interface LoggedEvent {
-  seq: number;
-  type: string;
-  data: Record<string, unknown>;
-  [field: string]: unknown;
-}
+type LoggedEvent = LogRow;
 
 /** attemptNumber of each failed request seen, so the fake retry can stamp bb's `attempt`. */
 const attemptOf = new Map<string, number>();
@@ -367,7 +365,7 @@ interface HostOptions {
   /** Rows another plugin queues once threads.list has answered (while the pass runs). */
   queueAfterList?: QueuedRow[];
   /** Runs before threads.events.list answers (a toggle flipped while the pass reads). */
-  beforeEvents?: (threadId: string) => Promise<void>;
+  beforeEvents?: (threadId: string, args: LogQuery) => Promise<void>;
   /** Runs before threads.get answers (a failure's look at its thread, outside the project's queue). */
   beforeThreadGet?: () => Promise<void>;
   /** Runs before threads.list answers (a list that never answers, Astra SEATS-R2-001). */
@@ -537,30 +535,14 @@ async function host(
             );
         },
         events: {
-          // Like bb: only the asked types, oldest first unless desc, then the limit.
-          list: async (args: {
-            threadId: string;
-            types?: readonly string[];
-            order?: "asc" | "desc";
-            limit?: string;
-            afterSeq?: string;
-          }) => {
+          // As bb 0.51 answers (see listLog).
+          list: async ({ threadId, ...args }: { threadId: string } & LogQuery) => {
             if (options.threadEventsError !== undefined)
               throw new Error(options.threadEventsError);
-            // As bb 0.51 answers (asked to the real one, 26-dic).
-            if (Number(args.limit ?? 0) > 100) throw new Error("Thread event limit cannot exceed 100");
-            await options.beforeEvents?.(args.threadId);
-            const rows = (options.threadEvents?.[args.threadId] ?? [])
-              .filter(
-                (row) => args.types === undefined || args.types.includes(row.type),
-              )
-              .filter(
-                (row) => args.afterSeq === undefined || row.seq > Number(args.afterSeq),
-              )
-              .sort((a, b) => (args.order === "desc" ? b.seq - a.seq : a.seq - b.seq));
-            return args.limit === undefined
-              ? rows
-              : rows.slice(0, Number(args.limit));
+            // Refused before anything is read.
+            listLog([], args);
+            await options.beforeEvents?.(threadId, args);
+            return listLog(options.threadEvents?.[threadId] ?? [], args);
           },
         },
         retry: async (args: (typeof retries)[number]) => {
@@ -26710,6 +26692,775 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     await t.active("thr-a");
     await pass(t);
     expect(seatedOn(t)).toBe("spare");
+  });
+
+  // The rediseño's delivery 2 (docs/rediseno-2026-12-26/PLAN.md): counted
+  // beside what is counted today, and compared; it decides nothing.
+  describe("where each turn runs by bb's log (health, corre)", () => {
+    const MIN = 60_000;
+    /** The log's rows, each a second after the one before, from ten minutes ago. */
+    const at = (seq: number) => NOW - 10 * MIN + seq * 1_000;
+    const log = logRows(at, "thr-a");
+    const iso = (ms: number) => isoInZone(ms);
+    /** A process on `account`, the first turn of `hilo` under way. */
+    const onAccount = (account: string, hilo = "thr-a") => {
+      const own = logRows(at, hilo);
+      return [own.identity(1), own.env(2, ownNote(account)), own.started(3, "t1")];
+    };
+    const visto = (hilo: string, cuenta: string) => ({ hilo, turno: "t1", cuenta, estado: "visto", desde: iso(at(3)) });
+    const RULES = { settings: { balance: "rules" } };
+    const active: Partial<ThreadResponse> = { status: "active" };
+    /** The look of the refresh by hand, or of the periodic one. */
+    const byHand = (t: Started) => t.h.harness.behavior.runCli(["refresh"]);
+    const line = async (t: Started) =>
+      (await t.h.harness.behavior.runCli(["health"])).stdout.split("\n").filter((l) => l.startsWith("recuento nuevo"));
+    const said = (t: Started) => t.h.harness.logEntries.map((e) => e.message).filter((m) => m.includes("by bb's log"));
+
+    it.each([
+      ["the periodic one", (t: Started) => pass(t)],
+      ["by hand, the CLI's", byHand],
+      ["by hand, the page's", (t: Started) => t.refresh()],
+    ])("an old process that lives on after a reload is told on its account, and as counted elsewhere: %s", async (_which, refresh) => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("spare") } }));
+      await refresh(t);
+      const { corre } = await t.health();
+      expect(corre).toEqual({
+        tabla: [visto("thr-a", "spare")],
+        diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: "spare" }],
+      });
+      expect(await line(t)).toEqual(["recuento nuevo (solo mira): 1 vistos, 0 sin comprobar, 0 sin plaza, 1 distintos"]);
+      // Noted once, not at each refresh.
+      await refresh(t);
+      await refresh(t);
+      expect(said(t)).toEqual(["thread thr-a, turn t1: counted on work, but by bb's log it runs on spare"]);
+      // Its seat stays where it was counted.
+      expect((await t.seatsOf()).work).toMatchObject({ running: 1 });
+    });
+
+    it("with nothing apart, nothing is told: a seat reserved, then taken by a process of that account", async () => {
+      const events: Record<string, LoggedEvent[]> = {};
+      const t = await start(USES, { threadEvents: events });
+      await t.send("thr-a");
+      expect((await t.health()).corre).toEqual({
+        tabla: [{ hilo: "thr-a", turno: null, cuenta: "spare", estado: "reservado", desde: iso(NOW) }],
+        diferencias: [],
+      });
+      await t.active("thr-a");
+      expect((await t.health()).corre.tabla).toEqual([
+        { hilo: "thr-a", turno: null, cuenta: "spare", estado: "sin comprobar", desde: iso(NOW) },
+      ]);
+      events["thr-a"] = [log.identity(1), log.started(3, "t1"), log.env(4, "Claude Switcher: cuenta spare para este hilo")];
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "spare")], diferencias: [] });
+      await t.idle("thr-a");
+      expect((await t.health()).corre).toEqual({ tabla: [], diferencias: [] });
+      expect(said(t)).toEqual([]);
+    });
+
+    it("a turn that began with its announcement lost is found by its reservation, and stays when that expires", async () => {
+      const now = logRows((seq) => NOW + seq * 1_000, "thr-a");
+      const events: Record<string, LoggedEvent[]> = {};
+      const t = await start(USES, atWork({ threadEvents: events }));
+      await t.send("thr-a");
+      await t.send("thr-b");
+      const reserved = { hilo: "thr-b", turno: null, cuenta: "spare", estado: "reservado", desde: iso(NOW) };
+      events["thr-a"] = [now.identity(1), now.env(2, ownNote("work")), now.started(3, "t1")];
+      t.at(5_000);
+      await byHand(t);
+      const row = { hilo: "thr-a", turno: "t1", cuenta: "work", estado: "visto", desde: iso(NOW + 3_000) };
+      expect((await t.health()).corre).toEqual({ tabla: [row, reserved], diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "spare", nueva: "work" }] });
+      // The seats are as they were; one whose turn has not begun is nothing to tell.
+      expect((await t.seatsOf()).spare).toMatchObject({ running: 0, reserved: 2 });
+      expect(t.h.harness.logEntries.filter((e) => e.message.startsWith("turns under way not read"))).toEqual([]);
+      t.at(SEAT_TTL_MS + 1_000);
+      await byHand(t);
+      expect((await t.seatsOf()).spare ?? { reserved: 0 }).toMatchObject({ reserved: 0 });
+      expect((await t.health()).corre).toEqual({ tabla: [row], diferencias: [{ hilo: "thr-a", turno: "t1", hoy: null, nueva: "work" }] });
+      await t.idle("thr-a");
+      expect((await t.health()).corre).toEqual({ tabla: [], diferencias: [] });
+    });
+
+    it("decides nothing: with the log telling another account, the dispatch, the seats, the answer to bb and whose a failure is are the same", async () => {
+      const run = async (threadEvents: Record<string, LoggedEvent[]>) => {
+        const t = await start(USES, atWork({ threadEvents, settings: { seatsMax: 1 } }));
+        const seen: unknown[] = [];
+        const look = async () => {
+          await pass(t);
+          await byHand(t);
+          const { corre: _corre, ...health } = await t.health();
+          seen.push(await t.seatsOf(), await t.envOf("thr-a"), await kvOf(t, "thread-accounts"), await kvOf(t, "running-seats"), health);
+        };
+        seen.push(await t.send("thr-a"), await t.envOf("thr-a"));
+        await t.active("thr-a");
+        await look();
+        const { corre } = await t.health();
+        // spare has no seat left, by today's count.
+        seen.push(await t.send("thr-b"), await t.envOf("thr-b"));
+        await t.active("thr-b");
+        await look();
+        await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thr-a" }));
+        await settled();
+        await look();
+        seen.push(await t.send("thr-a"), await t.envOf("thr-a"), t.h.retries, t.h.envSet);
+        dispose();
+        return { seen, corre };
+      };
+      const told = await run({ "thr-a": onAccount("work"), "thr-b": onAccount("spare", "thr-b") });
+      const silent = await run({});
+      expect(told.corre).toEqual({
+        tabla: [visto("thr-a", "work")],
+        diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "spare", nueva: "work" }],
+      });
+      expect(silent.corre.diferencias).toEqual([]);
+      expect(told.seen).toEqual(silent.seen);
+    });
+
+    it("a turn that ended with no announcement (its process killed) goes at the next refresh, and is told while still counted", async () => {
+      const events = { "thr-a": onAccount("spare") };
+      const t = await start(USES, atWork({ threads: { "thr-a": active }, threadEvents: events }));
+      await pass(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "spare")], diferencias: [] });
+      const killed: LoggedEvent = {
+        ...log.completed(4, "t1"),
+        type: "provider/error",
+        data: { detail: "Claude Code process terminated by signal SIGKILL" },
+      };
+      events["thr-a"] = [...events["thr-a"], killed, log.completed(5, "t1", "failed")];
+      await byHand(t);
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({
+        tabla: [],
+        diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "spare", nueva: null }],
+      });
+      expect(said(t)).toEqual(["thread thr-a, turn t1: counted on spare, but by bb's log it ended"]);
+      expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+      await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thr-a", errorInfo: null, rateLimits: null }));
+      await settled();
+      expect((await t.health()).corre).toEqual({ tabla: [], diferencias: [] });
+    });
+
+    it.each([
+      ["at work", false],
+      ["at a question", true],
+    ])("bb's log down for more than 10 minutes and back, the turn %s: not checked, then with no seat, then seen", async (_what, asks) => {
+      let down = true;
+      const beforeEvents = async () => {
+        if (down) throw new Error("HTTP 503");
+      };
+      // Its last event: the question it asked 40 minutes ago, or one of right now.
+      const last = { ...log.env(9, null), type: "item/completed", data: {}, createdAt: asks ? NOW - 40 * MIN : NOW + 11 * MIN };
+      const t = await start(
+        USES,
+        atWork({
+          threads: { "thr-a": { ...active, hasPendingInteraction: asks } },
+          threadEvents: { "thr-a": [...onAccount("spare"), last] },
+          beforeEvents,
+        }),
+      );
+      const told = async () => (await t.health()).corre.tabla.map((r: { estado: string; cuenta: string | null }) => [r.estado, r.cuenta]);
+      await pass(t);
+      expect(await told()).toEqual([["sin comprobar", "work"]]);
+      t.at(9 * MIN);
+      await byHand(t);
+      expect(await told()).toEqual([["sin comprobar", "work"]]);
+      t.at(11 * MIN);
+      await byHand(t);
+      expect(await told()).toEqual([["sin plaza", null]]);
+      expect(await line(t)).toEqual(["recuento nuevo (solo mira): 0 vistos, 0 sin comprobar, 1 sin plaza, 0 distintos"]);
+      // Nothing of it stopped the refresh, and it is said once.
+      expect(t.h.harness.logEntries.filter((e) => e.message.startsWith("turns under way not read in bb's log")).map((e) => e.message)).toEqual([
+        "turns under way not read in bb's log (told as not checked): HTTP 503",
+      ]);
+      down = false;
+      t.at(16 * MIN);
+      await t.refresh();
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "spare")], diferencias: [] });
+      expect((await t.seatsOf()).spare).toMatchObject(asks ? { running: 0, parked: ["thr-a"] } : { running: 1 });
+    });
+
+    it("two threads crossed between two accounts are told both or neither, with the same totals", async () => {
+      let hold: Promise<void> | null = null;
+      let go = () => {};
+      const events: Record<string, LoggedEvent[]> = {};
+      const t = await start(USES, {
+        ...RULES,
+        presetEnv: { "proj-1": [VAR(ownNote("work"))], "proj-2": [VAR(ownNote("spare"))] },
+        threads: { "thr-1": active, "thr-2": active },
+        threadEvents: events,
+        beforeEvents: async (threadId) => {
+          if (threadId === "thr-2") await hold;
+        },
+      });
+      const before = await t.seatsOf();
+      Object.assign(events, { "thr-1": onAccount("spare", "thr-1"), "thr-2": onAccount("work", "thr-2") });
+      hold = new Promise<void>((r) => (go = r));
+      const looking = byHand(t);
+      await settled();
+      expect((await t.health()).corre.diferencias).toEqual([]);
+      go();
+      await looking;
+      expect((await t.health()).corre).toEqual({
+        tabla: [visto("thr-1", "spare"), visto("thr-2", "work")],
+        diferencias: [
+          { hilo: "thr-1", turno: "t1", hoy: "work", nueva: "spare" },
+          { hilo: "thr-2", turno: "t1", hoy: "spare", nueva: "work" },
+        ],
+      });
+      expect(await t.seatsOf()).toEqual(before);
+    });
+
+    it("what comes in another shape is not checked, never on the default account nor gone", async () => {
+      const [identity, environment, turn] = onAccount("spare") as [LoggedEvent, LoggedEvent, LoggedEvent];
+      for (const events of [
+        [identity, { ...environment, data: { providerThreadId: "p" } }, turn],
+        // Without the rest of what bb gives, not even with a name.
+        [identity, { ...environment, data: { providerThreadId: "p", entries: [{ name: "GIT_CONFIG_COUNT" }] } }, turn],
+        [identity, environment, { ...turn, scope: { kind: "thread" } }],
+      ]) {
+        const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": events } }));
+        await byHand(t);
+        const { corre } = await t.health();
+        expect(corre.tabla).toMatchObject([{ hilo: "thr-a", cuenta: "work", estado: "sin comprobar" }]);
+        expect(corre.diferencias).toEqual([]);
+        dispose();
+      }
+    });
+
+    it("asks one event per turn at each refresh, and the process's once", async () => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active, "thr-b": active }, threadEvents: { "thr-a": onAccount("spare"), "thr-b": onAccount("work", "thr-b") } }));
+      const asked = () =>
+        t.h.harness.sdk
+          .callsTo("threads.events.list")
+          .map(([a]) => a as { types?: string[] })
+          .filter((a) => a.types?.some((type) => type === "turn/started" || type === "thread/identity")).length;
+      // Looked at once as it loaded.
+      expect(asked()).toBe(4);
+      await byHand(t);
+      expect(asked()).toBe(6);
+      await pass(t);
+      expect(asked()).toBe(8);
+    });
+
+    it("while the turns under way are not listed after a load it says so, never that there are none", async () => {
+      let down = true;
+      const beforeThreadsList = async () => {
+        if (down) throw new Error("bb is down");
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("spare") }, beforeThreadsList }));
+      expect((await t.health()).corre).toBeNull();
+      expect(await line(t)).toEqual(["recuento nuevo (solo mira): sin datos (los turnos en marcha aún no se han contado, o falló: mira el registro)"]);
+      await vi.waitFor(async () => {
+        down = false;
+        await byHand(t);
+        expect((await t.health()).corre).toMatchObject({ tabla: [visto("thr-a", "spare")] });
+      }, { timeout: 20_000, interval: 200 });
+    }, 30_000);
+
+    it("a log that never answers for one turn holds the refresh no longer than its limit, and the others are looked at", async () => {
+      const events = { "thr-a": onAccount("spare"), "thr-b": onAccount("work", "thr-b") };
+      let hung = false;
+      const beforeEvents = async (threadId: string) => {
+        if (hung && threadId === "thr-a") await new Promise<never>(() => {});
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active, "thr-b": active }, threadEvents: events, beforeEvents }));
+      hung = true;
+      events["thr-b"] = [...events["thr-b"], logRows(at, "thr-b").completed(4, "t1")];
+      vi.useFakeTimers();
+      try {
+        const looking = byHand(t);
+        await vi.advanceTimersByTimeAsync(3 * DISPATCH_LIMIT_MS);
+        await looking;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "spare")]);
+    });
+
+    it("another turn begun is told as such though where it runs is not answered in time: the limit is one for all its reads", async () => {
+      const events = { "thr-a": onAccount("work") };
+      let slow = false;
+      const beforeEvents = async (_threadId: string, { types }: LogQuery) => {
+        if (!slow) return;
+        if (types?.includes("turn/started")) await new Promise((r) => setTimeout(r, DISPATCH_LIMIT_MS - 1_000));
+        if (types?.includes("thread/identity")) await new Promise<never>(() => {});
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: events, beforeEvents }));
+      expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "work")]);
+      slow = true;
+      events["thr-a"] = [...events["thr-a"], log.completed(4, "t1"), log.identity(5), log.env(6, ownNote("spare")), log.started(7, "t2")];
+      vi.useFakeTimers();
+      let looked = false;
+      try {
+        const looking = byHand(t).then(() => (looked = true));
+        await vi.advanceTimersByTimeAsync(DISPATCH_LIMIT_MS + 100);
+        expect(looked).toBe(true);
+        await looking;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect((await t.health()).corre).toEqual({
+        tabla: [{ hilo: "thr-a", turno: "t2", cuenta: "work", estado: "sin comprobar", desde: iso(at(7)) }],
+        diferencias: [],
+      });
+    });
+
+    it("a refresh that comes while the turns are being read looks at the ones of then, and waits for that; the ones after it share it", async () => {
+      let hold: Promise<void> | null = null;
+      let go = () => {};
+      const beforeEvents = async (threadId: string) => {
+        if (threadId === "thr-a") await hold;
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("work"), "thr-b": onAccount("work", "thr-b") }, beforeEvents }));
+      hold = new Promise<void>((r) => (go = r));
+      const first = byHand(t);
+      await settled();
+      await t.active("thr-b");
+      let done = 0;
+      const others = [byHand(t), byHand(t), byHand(t)].map((look) => look.then(() => (done += 1)));
+      await settled();
+      expect(done).toBe(0);
+      go();
+      await Promise.all([first, ...others]);
+      expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "work"), visto("thr-b", "work")]);
+      const looks = t.h.harness.sdk
+        .callsTo("threads.events.list")
+        .map(([a]) => a as { threadId: string; types?: string[] })
+        .filter((a) => a.threadId === "thr-b" && a.types?.includes("turn/started") === true);
+      expect(looks).toHaveLength(1);
+    });
+
+    it("a turn whose seat is still being counted is not told as not counted", async () => {
+      let hold: Promise<void> | null = null;
+      let go = () => {};
+      const beforeEnvRead = async () => {
+        const held = hold;
+        hold = null;
+        await held;
+      };
+      const t = await start(USES, atWork({ ...RULES, threadEvents: { "thr-a": onAccount("spare") }, beforeEnvRead }));
+      hold = new Promise<void>((r) => (go = r));
+      const beginning = t.active("thr-a");
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "spare")], diferencias: [] });
+      go();
+      await beginning;
+      await settled();
+      expect((await t.health()).corre.diferencias).toEqual([{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: "spare" }]);
+    });
+
+    it("a turn that ended with no announcement while bb's list came is told as ended", async () => {
+      let clock = NOW;
+      const t = await start(
+        USES,
+        atWork({
+          ...RULES,
+          clock: () => clock,
+          threads: { "thr-a": active },
+          threadEvents: { "thr-a": [...onAccount("spare"), { ...log.completed(4, "t1"), createdAt: NOW + 500 }] },
+          beforeThreadsList: async () => {
+            clock = NOW + 1_000;
+          },
+        }),
+      );
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({
+        tabla: [],
+        diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: null }],
+      });
+    });
+
+    it("a time no date tells is not taken in, and `health` answers", async () => {
+      const [identity, environment, turn] = onAccount("spare") as [LoggedEvent, LoggedEvent, LoggedEvent];
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": [identity, environment, { ...turn, createdAt: 1e20 }] } }));
+      await byHand(t);
+      expect((await t.health()).corre.tabla).toMatchObject([{ hilo: "thr-a", estado: "sin comprobar" }]);
+      expect(await line(t)).toHaveLength(1);
+    });
+
+    it.each(["table", "differences"] as const)("a failure of this part (%s) leaves the rest of `health` and the refresh as they were, and is said once", async (what) => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("spare") } }));
+      await pass(t);
+      const before = await t.health();
+      const broken = vi.spyOn(Corre.prototype, what).mockImplementation(() => {
+        throw new Error("broken");
+      });
+      try {
+        expect((await byHand(t)).exitCode).toBe(0);
+        await pass(t);
+        expect(await t.health()).toEqual({ ...before, corre: null });
+        expect(await line(t)).toEqual(["recuento nuevo (solo mira): sin datos (los turnos en marcha aún no se han contado, o falló: mira el registro)"]);
+        expect(t.h.harness.logEntries.filter((e) => e.message.includes("broken"))).toHaveLength(1);
+      } finally {
+        broken.mockRestore();
+      }
+      expect(await t.health()).toEqual(before);
+    });
+
+    it("the seats and the turns `health` tells are of one moment", async () => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("work") } }));
+      let go = () => {};
+      const held = new Promise<void>((r) => (go = r));
+      t.h.harness.sdk.stub("threads.queue.list", async () => {
+        await held;
+        return [];
+      });
+      const asking = t.health();
+      await settled();
+      await t.idle("thr-a");
+      go();
+      const told = await asking;
+      expect(told.cuentas.find((c: { nombre: string }) => c.nombre === "work").plazas).toMatchObject({ usadas: 1 });
+      expect(told.corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+    });
+
+    it("while the seats are counted for the first time after a load, nothing is told either", async () => {
+      let go = () => {};
+      const hold = new Promise<void>((r) => (go = r));
+      // The first read is the count's.
+      let reads = 0;
+      const beforeEnvRead = async () => {
+        if ((reads += 1) === 1) await hold;
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("work") }, beforeEnvRead }));
+      expect((await t.health()).corre).toBeNull();
+      go();
+      await vi.waitFor(async () => expect((await t.health()).corre).not.toBeNull());
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+      expect(said(t)).toEqual([]);
+    });
+
+    it("two names of one login are one account", async () => {
+      const t = await start(USES, {
+        ...RULES,
+        dirs: () => ["spare", "work", "default", "twin"],
+        files: { [`${ACCOUNTS}/twin/.claude.json`]: JSON.stringify({ oauthAccount: { accountUuid: "uuid-work", emailAddress: "work@example.com", organizationType: "claude_team" } }) },
+        presetEnv: { "proj-1": [VAR(ownNote("work"))] },
+        threads: { "thr-a": active },
+        threadEvents: { "thr-a": onAccount("twin") },
+      });
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "twin")], diferencias: [] });
+    });
+
+    it("a turn not checked, its project on an account not found, is told on none", async () => {
+      const t = await start(USES, { ...RULES, presetEnv: { "proj-1": [VAR(ownNote("gone"))] }, threads: { "thr-a": active } });
+      await byHand(t);
+      expect((await t.health()).corre).toMatchObject({ tabla: [{ hilo: "thr-a", cuenta: null, estado: "sin comprobar" }], diferencias: [] });
+    });
+
+    it("while the seats are counted again after a load that could not list the threads, nothing is told as not counted", async () => {
+      let down = true;
+      let hold: Promise<void> | null = null;
+      let go = () => {};
+      const t = await start(
+        USES,
+        atWork({
+          ...RULES,
+          threads: { "thr-a": active },
+          threadEvents: { "thr-a": onAccount("work") },
+          beforeThreadsList: async () => {
+            if (down) throw new Error("bb is down");
+          },
+          beforeEnvRead: async () => {
+            await hold;
+          },
+        }),
+      );
+      const counted = () => t.h.harness.logEntries.filter((e) => e.message.startsWith("seats counted after loading")).length;
+      await vi.waitFor(() => expect(counted()).toBe(1), { timeout: 20_000 });
+      // Not listed, though the count is over.
+      expect((await t.health()).corre).toBeNull();
+      down = false;
+      hold = new Promise<void>((r) => (go = r));
+      const looking = byHand(t);
+      await settled();
+      expect(counted()).toBe(1);
+      expect((await t.health()).corre).toBeNull();
+      go();
+      await looking;
+      await vi.waitFor(() => expect(counted()).toBe(2));
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+      expect(said(t)).toEqual([]);
+    }, 30_000);
+
+    it("a hidden turn is told too, by the rules compared with where it started", async () => {
+      const hidden: Partial<ThreadResponse> = { visibility: "hidden" };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": hidden }, threadEvents: { "thr-a": onAccount("work") } }));
+      await t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+    });
+
+    it.each([
+      ["is still being read", false],
+      ["could not be read", true],
+    ])("a hidden turn whose account by the rules %s is not compared", async (_what, fails) => {
+      let hold: Promise<void> | null = null;
+      let go = () => {};
+      const beforeEnvRead = async () => {
+        const held = hold;
+        hold = null;
+        await held;
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("spare") }, beforeEnvRead }));
+      hold = new Promise<void>((resolve, reject) => (go = fails ? () => reject(new Error("HTTP 503")) : resolve));
+      const beginning = t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "spare")], diferencias: [] });
+      go();
+      await beginning;
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre.diferencias).toEqual(fails ? [] : [{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: "spare" }]);
+      expect(said(t)).toHaveLength(fails ? 0 : 1);
+    });
+
+    it("nor while another turn's is read, once the one before's comes", async () => {
+      const gates: (() => void)[] = [];
+      let held = false;
+      const beforeEnvRead = async () => {
+        if (held) await new Promise<void>((r) => gates.push(r));
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("spare") }, beforeEnvRead }));
+      held = true;
+      const first = t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await settled();
+      await t.idle("thr-a");
+      const second = t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await settled();
+      held = false;
+      expect(gates).toHaveLength(2);
+      gates[0]!();
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "spare")], diferencias: [] });
+      gates[1]!();
+      await Promise.all([first, second]);
+      await settled();
+      expect((await t.health()).corre.diferencias).toEqual([{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: "spare" }]);
+    });
+
+    it("nor is one found under way after a load with nothing noted of where it started", async () => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { ...active, visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("work") } }));
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+    });
+
+    it.each([
+      ["where it started noted", { "thr-a": "work" }],
+      ["nothing noted", {}],
+    ])("with the calculation on, a hidden turn that took no seat is told as not counted, by the rules %s", async (_what, noted) => {
+      // Its project's account read slowly after a load, and then whether it goes on not answered: it is left uncounted.
+      let clock = NOW;
+      const t = await start(
+        USES,
+        atWork({
+          clock: () => clock,
+          kvPreset: { "hidden-turns": noted },
+          threads: { "thr-a": { ...active, visibility: "hidden" } },
+          threadEvents: { "thr-a": onAccount("work") },
+          beforeEnvRead: async () => {
+            clock = NOW + 3_000;
+          },
+          beforeThreadGet: async () => {
+            throw new Error("HTTP 503");
+          },
+        }),
+      );
+      await vi.waitFor(() => expect(t.h.harness.logEntries.map((e) => e.message)).toContain("seats counted after loading: none taken"), { timeout: 20_000 });
+      await byHand(t);
+      expect((await t.seatsOf()).work).toMatchObject({ running: 0 });
+      expect((await t.health()).corre.diferencias).toEqual([{ hilo: "thr-a", turno: "t1", hoy: null, nueva: "work" }]);
+    }, 30_000);
+
+    it("a hidden turn that keeps the seat it took with the calculation on is compared with it, back by the rules too", async () => {
+      const t = await start(USES, atWork({ threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("work") } }));
+      await t.send("thr-a");
+      await t.envOf("thr-a");
+      await t.active("thr-a", "proj-1", { visibility: "hidden" });
+      expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+      await t.h.harness.behavior.setSettings({ balance: "rules" });
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({
+        tabla: [visto("thr-a", "work")],
+        diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "spare", nueva: "work" }],
+      });
+    });
+
+    it.each([
+      ["starting: the announcement to come is its own", "starting", (seen: unknown) => seen],
+      ["active: announced already, the next is another turn's", "active", () => ({ hilo: "thr-a", turno: null, cuenta: "work", estado: "sin comprobar", desde: iso(NOW) })],
+    ] as const)("a turn read after a load is announced, its thread listed as %s", async (_what, status, then) => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { status } }, threadEvents: { "thr-a": onAccount("work") } }));
+      await byHand(t);
+      expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "work")]);
+      await t.active("thr-a");
+      expect((await t.health()).corre).toEqual({ tabla: [then(visto("thr-a", "work"))], diferencias: [] });
+    });
+
+    it.each([
+      ["another turn, told late", "t0", true],
+      ["the turn known", "t1", false],
+      ["none", null, false],
+    ])("the failure of %s: its row goes only with its own, and the seat as before", async (_what, turnId, stays) => {
+      const t = await start(USES, atWork({ settings: { balance: "rules" }, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("work") } }));
+      await byHand(t);
+      await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thr-a", turnId, errorInfo: null, rateLimits: null }));
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre.tabla).toEqual(stays ? [visto("thr-a", "work")] : []);
+      expect((await t.seatsOf()).work).toMatchObject({ running: 0 });
+    });
+
+    /** `n` turns under way, each seen on work as it loaded, and bb's log answering through `gate` from then on. */
+    const many = async (n: number) => {
+      const ids = Array.from({ length: n }, (_, i) => `thr-${String(i).padStart(2, "0")}`);
+      const events = Object.fromEntries(ids.map((id) => [id, onAccount("work", id)]));
+      const bbLog = { gate: async (_threadId: string) => {}, asked: [] as string[] };
+      const t = await start(
+        USES,
+        atWork({
+          ...RULES,
+          threads: Object.fromEntries(ids.map((id) => [id, active])),
+          threadEvents: events,
+          beforeEvents: async (threadId, { types }) => {
+            if (!types?.some((type) => type === "turn/started" || type === "thread/identity")) return;
+            bbLog.asked.push(threadId);
+            await bbLog.gate(threadId);
+          },
+        }),
+      );
+      await byHand(t);
+      expect((await t.health()).corre.tabla).toEqual(ids.map((id) => visto(id, "work")));
+      bbLog.asked.length = 0;
+      return { t, ids, events, bbLog };
+    };
+    /** Runs the refresh by hand with bb's time in the test's hands; whether it was over at each of `ms`. */
+    const lookFor = async (t: Started, ms: number[]) => {
+      vi.useFakeTimers();
+      const over: boolean[] = [];
+      try {
+        let done = false;
+        const looking = byHand(t).then(() => (done = true));
+        let past = 0;
+        for (const at of ms) {
+          await vi.advanceTimersByTimeAsync(at - past);
+          past = at;
+          over.push(done);
+        }
+        await vi.advanceTimersByTimeAsync(60_000);
+        await looking;
+      } finally {
+        vi.useRealTimers();
+      }
+      return over;
+    };
+
+    it("reads eight threads at once at most, and all of them", async () => {
+      const { t, ids, bbLog } = await many(20);
+      let now = 0;
+      let most = 0;
+      bbLog.gate = async () => {
+        most = Math.max(most, (now += 1));
+        await new Promise((r) => setTimeout(r, 1));
+        now -= 1;
+      };
+      await byHand(t);
+      expect(most).toBe(8);
+      expect(bbLog.asked.toSorted()).toEqual(ids);
+    });
+
+    it("each thread's limit is counted from its own read: one that waited its turn behind hung ones is read", async () => {
+      const { t, ids, events, bbLog } = await many(9);
+      const last = ids[8]!;
+      bbLog.gate = (threadId) => (threadId === last ? new Promise((r) => setTimeout(r, 1_000)) : new Promise<never>(() => {}));
+      events[last] = [...events[last]!, logRows(at, last).completed(4, "t1")];
+      expect(await lookFor(t, [DISPATCH_LIMIT_MS + 900, DISPATCH_LIMIT_MS + 1_100])).toEqual([false, true]);
+      expect((await t.health()).corre.tabla).toEqual(ids.slice(0, 8).map((id) => visto(id, "work")));
+    });
+
+    it("bb's log hung for all, the look ends at 10 s and the refresh with it; what was not read is told as such, and read at the next", async () => {
+      const { t, ids, events, bbLog } = await many(40);
+      bbLog.gate = () => new Promise<never>(() => {});
+      // The last in line begins another turn.
+      const last = ids[39]!;
+      const own = logRows(at, last);
+      await t.idle(last);
+      await t.active(last);
+      events[last] = [...events[last]!, own.completed(4, "t1"), own.started(5, "t2")];
+      expect(await lookFor(t, [9_900, 10_100])).toEqual([false, true]);
+      // Four rounds of eight; the others not even asked for.
+      expect(new Set(bbLog.asked).size).toBe(32);
+      expect(bbLog.asked).not.toContain(last);
+      const unread = { hilo: last, turno: null, cuenta: "work", estado: "sin comprobar", desde: iso(NOW) };
+      expect((await t.health()).corre.tabla).toEqual([...ids.slice(0, 39).map((id) => visto(id, "work")), unread]);
+      // Its ten minutes run from here.
+      t.at(10 * MIN);
+      expect((await t.health()).corre.tabla.at(-1)).toEqual({ ...unread, cuenta: null, estado: "sin plaza" });
+      expect(t.h.harness.logEntries.map((e) => e.message)).toContain("turns under way not read in bb's log (told as not checked): no answer in time");
+      bbLog.gate = async () => {};
+      await byHand(t);
+      expect((await t.health()).corre.tabla.at(-1)).toEqual({ hilo: last, turno: "t2", cuenta: "work", estado: "visto", desde: iso(at(5)) });
+    });
+
+    it("while the calculation coming on counts the turns with no seat, nothing is told", async () => {
+      const gates: (() => void)[] = [];
+      let held = false;
+      const beforeEnvRead = async () => {
+        if (held) await new Promise<void>((r) => gates.push(r));
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("work") }, beforeEnvRead }));
+      held = true;
+      // Where it is counted by the rules is still being read.
+      const beginning = t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await settled();
+      held = false;
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+      held = true;
+      await t.h.harness.behavior.setSettings({ balance: "on" });
+      await settled();
+      expect((await t.health()).corre).toBeNull();
+      held = false;
+      for (const go of gates) go();
+      await beginning;
+      await settled();
+      await byHand(t);
+      expect((await t.seatsOf()).work).toMatchObject({ running: 1 });
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+      expect(said(t)).toEqual([]);
+    });
+
+    it("... and one it could not count is told as such after", async () => {
+      let down = false;
+      const beforeEnvRead = async () => {
+        if (down) throw new Error("HTTP 503");
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("work") }, beforeEnvRead }));
+      down = true;
+      await t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await byHand(t);
+      await t.h.harness.behavior.setSettings({ balance: "on" });
+      await vi.waitFor(async () => expect((await t.health()).corre).not.toBeNull(), { timeout: 20_000 });
+      expect((await t.health()).corre).toEqual({
+        tabla: [visto("thr-a", "work")],
+        diferencias: [{ hilo: "thr-a", turno: "t1", hoy: null, nueva: "work" }],
+      });
+    }, 30_000);
+
+    it("goes with its thread, and another provider's turn is not in it", async () => {
+      const t = await start(USES, atWork({ threadEvents: { "thr-a": onAccount("spare") } }));
+      await t.active("thr-a");
+      await t.active("thr-x", "proj-1", { providerId: "codex" });
+      await byHand(t);
+      expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "spare")]);
+      await t.h.harness.behavior.emitThreadEvent("thread.archived", { thread: thread({ id: "thr-a", projectId: "proj-1" }) });
+      expect((await t.health()).corre).toEqual({ tabla: [], diferencias: [] });
+    });
   });
 
   it("an account really called `default`, missed by one read and seen by the next, is pinned, not let go of", async () => {
