@@ -1919,8 +1919,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     await Promise.all(
       [...turnsUnderWay].map(async ([threadId, projectId]) => {
         const turn = seats.turnOf(threadId);
-        // The same turn, with a seat, that no dispatch placed and not looked
-        // at yet; one whose start is being read is looked at once it is (Codex R2-003, R2-004).
+        // The same turn, with a seat, that no dispatch placed (or that did
+        // before a reload) and not looked at yet; one whose start is being
+        // read is looked at once it is (Codex R2-003, R2-004).
         const unplaced = () => {
           const told = given.get(threadId);
           return (
@@ -1928,8 +1929,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             turn !== undefined &&
             seats.turnOf(threadId) === turn &&
             !starting.has(threadId) &&
-            (told === undefined || (told.asked === true && told.seen !== true)) &&
-            !placedThreads.has(threadId)
+            (told === undefined || (told.asked === true && told.seen !== true))
           );
         };
         if (!unplaced()) return;
@@ -1945,14 +1945,15 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         given.set(threadId, { account, projectId, at, asked: true, seen: true });
         // A hidden one goes on following its project.
         if (notTheUsersThread(thread) === null) {
-          placedThreads.set(threadId, { account, projectId, lastTurnAt: at, movedAt: null });
+          placedThreads.set(threadId, { account, projectId, lastTurnAt: at, movedAt: placedThreads.get(threadId)?.movedAt ?? null });
           void storePlaced();
         }
         const key = seatKey(account);
+        // Also what is stored, unread or of before (Codex R3-003).
+        runningSeats.set(threadId, key);
+        storeRunning();
         // Standing still or not, and as old as it was (Codex R2-002).
         if (seats.move(threadId, key) === null) return;
-        if (runningSeats.has(threadId)) runningSeats.set(threadId, key);
-        storeRunning();
         admitWaiting(true);
         bb.log.info(`thread ${threadId}: running on ${seatName(key)}; its process started there; ${occupancy(key)}`);
       }),
@@ -6918,8 +6919,12 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         );
       return [];
     }
+    /** Read meanwhile in bb's log where its process runs: that stands (Codex R3-002). */
+    const seen = () => turnsUnderWay.has(threadId) && given.get(threadId)?.seen === true;
     /** Kept till the turn ends: a failure is that account's, whatever the project's is by then (Codex R5-002, R5-004). */
-    const stays = (account: string) => given.set(threadId, { account, projectId, at: deps.now(), asked: true });
+    const stays = (account: string) => {
+      if (!seen()) given.set(threadId, { account, projectId, at: deps.now(), asked: true });
+    };
     // Not read in time: as its dispatch, a moment ago, left it.
     const read = await within(
       projectAccount(projectId),
@@ -6935,6 +6940,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     };
     /** The turn runs on another account than the one chosen: counted there. */
     const runsOn = (account: string | null) => {
+      if (seen()) return;
       dispatchEpoch.delete(threadId);
       const at = deps.now();
       if (account === null) {
@@ -6986,7 +6992,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     if (name === current.defaultAccountName) {
       // A variable came meanwhile (a pick by hand): nothing given here takes
       // one away, and the turn runs where it says (Codex R3-004).
-      if (home === null || home.bare || kept?.seen === true) {
+      if (home === null || home.bare || seen()) {
         if (balancing() && !given.has(threadId)) stays(name);
         return [];
       }
