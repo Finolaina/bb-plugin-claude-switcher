@@ -3827,6 +3827,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   async function pickAccount(
     projectId: string,
     choose: (find: (name: string) => Account) => Account | null,
+    /** Let go of: put on the account, and pinned to none. */
+    free = false,
   ): Promise<void> {
     // applyAccount announces the change before the pick has written all it
     // writes (its history row, a new measure): the views read again once the
@@ -3847,7 +3849,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         // automatic move whose answer is still pending (see noteMove).
         excursions.delete(projectId);
         // Any pick, the default account's too: it is the user's choice.
-        pins.set(projectId, to?.name ?? current.defaultAccountName);
+        if (free) pins.delete(projectId);
+        else pins.set(projectId, to?.name ?? current.defaultAccountName);
         storePins();
         // Picked by hand, an account without a session is taken as logged
         // in again, on every machine: nothing automatic holds the pick back,
@@ -10414,8 +10417,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             }
             const project = matches[0]!;
             const name = positionals.account;
-            await pickAccount(project.id, () => accountOrDefault(name));
-            return { exitCode: 0, stdout: `${project.name} → ${name}\n` };
+            // `default` is no account's name here: it lets go of the project.
+            // The default account is pinned by its own name.
+            const free = name === "default" && !accounts.some((a) => a.name === name && a.configDir !== null);
+            await pickAccount(project.id, () => accountOrDefault(name), free);
+            return { exitCode: 0, stdout: `${project.name} → ${name}${free ? " (unpinned)" : ""}\n` };
           },
         }),
         rebalance: cliCommand({
