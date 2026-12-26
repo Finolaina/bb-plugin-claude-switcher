@@ -10,6 +10,8 @@ import { z } from "zod";
 
 /** bb gives 100 events at most. */
 const PAGE = 100;
+/** The beginnings and ends asked of a thread: its last turn, and the ends bb noted late behind it. */
+const EDGES = 10;
 /** Pages read further back when the process's identity is not in the first: a long turn asks for its environment many times. */
 const OLDER_PAGES = 2;
 
@@ -65,7 +67,7 @@ const edgeRows = z
       }),
     ]),
   )
-  .max(1);
+  .max(EDGES);
 const processRows = z
   .array(
     z.discriminatedUnion("type", [
@@ -143,17 +145,18 @@ export async function accountAt(
   return null;
 }
 
-/** What bb's log says of a thread's latest turn. */
+/** What bb's log says of the last turn a thread began, noted there at `seq`. */
 export type TurnRead =
   /** Under way since `desde`. `cuenta` null: not told yet, or not read (`why`). */
   | {
       kind: "runs";
       turno: string;
+      seq: number;
       desde: number;
       cuenta: string | null;
       why?: string;
     }
-  | { kind: "ended"; turno: string; at: number }
+  | { kind: "ended"; turno: string; seq: number; at: number }
   | { kind: "unread"; why: string };
 
 const text = (error: unknown): string =>
@@ -164,8 +167,10 @@ const text = (error: unknown): string =>
       : String(error);
 
 /**
- * A thread's latest turn. `seen`: the turn whose account was read before; of
- * that one only whether it goes on is asked (one event). Never throws.
+ * The last turn a thread began. It ended only by its own `turn/completed`:
+ * bb can note the end of the one before late, behind its beginning. `seen`:
+ * the turn whose account was read before; of that one only whether it goes
+ * on is asked (one read). Never throws.
  */
 export async function readTurn(
   list: ListLog,
@@ -173,30 +178,37 @@ export async function readTurn(
   seen: { turno: string; cuenta: string } | null,
   accountOf: AccountOf,
 ): Promise<TurnRead> {
-  let edge: z.infer<typeof edgeRows>[number] | undefined;
+  let edges: z.infer<typeof edgeRows>;
   try {
-    [edge] = rowsOf(
+    edges = rowsOf(
       edgeRows,
       hilo,
       await list({
         types: ["turn/started", "turn/completed"],
         order: "desc",
-        limit: "1",
+        limit: String(EDGES),
       }),
     );
   } catch (error) {
     return { kind: "unread", why: text(error) };
   }
-  if (edge === undefined)
-    return { kind: "unread", why: "no turn in the log yet" };
-  const turno = edge.scope.turnId;
-  if (edge.type === "turn/completed")
-    return { kind: "ended", turno, at: edge.createdAt };
-  const turn = { kind: "runs", turno, desde: edge.createdAt } as const;
+  const begun = edges
+    .filter((r) => r.type === "turn/started")
+    .sort((a, b) => b.seq - a.seq)[0];
+  if (begun === undefined)
+    return { kind: "unread", why: "no turn begun in the log yet" };
+  const { seq } = begun;
+  const turno = begun.scope.turnId;
+  const end = edges.find(
+    (r) => r.type === "turn/completed" && r.scope.turnId === turno,
+  );
+  if (end !== undefined)
+    return { kind: "ended", turno, seq, at: end.createdAt };
+  const turn = { kind: "runs", turno, seq, desde: begun.createdAt } as const;
   if (seen?.turno === turno) return { ...turn, cuenta: seen.cuenta };
   try {
-    const { providerThreadId } = edge.data;
-    const started = { seq: edge.seq, providerThreadId };
+    const { providerThreadId } = begun.data;
+    const started = { seq, providerThreadId };
     return { ...turn, cuenta: await accountAt(list, hilo, started, accountOf) };
   } catch (error) {
     return { ...turn, cuenta: null, why: text(error) };
@@ -227,7 +239,11 @@ interface Row {
   proyecto: string;
   /** The seat its dispatch took. */
   reservada: string | null;
+  /** The last turn of the thread known as this one was announced: never this one, whatever the log says of it since. */
+  previo: string | null;
   turno: string | null;
+  /** Where in the log its turn began; -1 while that is not known. */
+  seq: number;
   /** Where the log says it runs: once set, only another turn or its end takes it away. */
   cuenta: string | null;
   desde: number;
@@ -252,6 +268,8 @@ export class Corre {
   private readonly rows = new Map<string, Row>();
   /** The last turn of each thread whose end only the log told. */
   private readonly ended = new Map<string, string>();
+  /** The last turn of each thread read in the log. */
+  private readonly last = new Map<string, string>();
 
   /** A turn of the thread was announced. `reservada`: the account of the seat its dispatch took. */
   begins(
@@ -264,7 +282,9 @@ export class Corre {
     this.rows.set(hilo, {
       proyecto,
       reservada,
+      previo: this.last.get(hilo) ?? null,
       turno: null,
+      seq: -1,
       cuenta: null,
       desde: now,
       fallo: null,
@@ -276,10 +296,16 @@ export class Corre {
     if (!this.rows.has(hilo)) this.begins(hilo, proyecto, null, now);
   }
 
-  /** The thread's turn ended, or the thread went. */
+  /** The thread's turn ended. */
   ends(hilo: string): void {
     this.rows.delete(hilo);
     this.ended.delete(hilo);
+  }
+
+  /** The thread went: no turn of it follows. */
+  gone(hilo: string): void {
+    this.ends(hilo);
+    this.last.delete(hilo);
   }
 
   /** What a refresh reads: every row, seen or not. */
@@ -299,21 +325,29 @@ export class Corre {
     for (const { hilo, row: asked, read } of reads) {
       let row = this.rows.get(hilo);
       if (row === undefined || row !== asked) continue;
-      if (read.kind === "ended") {
-        // With its own turn not known, an end of before it was announced is
-        // the previous turn's: its start is not in the log yet.
+      // Of the turn before (this one's beginning is not in the log yet), or
+      // an answer older than what is known: it proves nothing.
+      const old =
+        read.kind === "unread" ||
+        read.turno === row.previo ||
+        read.seq < row.seq;
+      if (!old) this.last.set(hilo, read.turno);
+      if (read.kind === "ended" && !old) {
+        // Nor does, with its own turn not known, an end of before it was
+        // announced.
         if (row.turno !== null || read.at > row.desde) {
           this.rows.delete(hilo);
           this.ended.set(hilo, read.turno);
           continue;
         }
-      } else if (read.kind === "runs") {
+      } else if (read.kind === "runs" && !old) {
         // Another turn than the one known: neither its seat nor its time.
         const same = row.turno === null || row.turno === read.turno;
         row = {
           ...row,
           ...(same ? {} : { reservada: null, fallo: null }),
           turno: read.turno,
+          seq: read.seq,
           cuenta: read.cuenta,
           desde: read.desde,
         };

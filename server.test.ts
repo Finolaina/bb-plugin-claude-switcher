@@ -26971,7 +26971,7 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     });
 
     it("a hidden turn is told too, by the rules compared with where it started", async () => {
-      const hidden: Partial<ThreadResponse> = { ...active, visibility: "hidden" };
+      const hidden: Partial<ThreadResponse> = { visibility: "hidden" };
       const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": hidden }, threadEvents: { "thr-a": onAccount("work") } }));
       await t.active("thr-a", "proj-1", { visibility: "hidden" });
       await byHand(t);

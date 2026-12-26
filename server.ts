@@ -6030,7 +6030,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     forgetStart(thread.id);
     underWayAtLoad.delete(thread.id);
     turnsUnderWay.delete(thread.id);
-    corre.ends(thread.id);
+    corre.gone(thread.id);
     releaseSeat(thread.id, "the thread is gone");
     seatReadWaits.delete(thread.id);
     seatGenerations.delete(thread.id);

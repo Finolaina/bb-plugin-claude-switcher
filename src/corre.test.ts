@@ -34,6 +34,7 @@ const read = (rows: LogRow[], seen: Seen = null) =>
 const runs = (turno: string, seq: number, cuenta: string | null) => ({
   kind: "runs",
   turno,
+  seq,
   desde: at(seq),
   cuenta,
 });
@@ -142,10 +143,23 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
     expect(await read([...log, killed, completed(5, "t1", "failed")])).toEqual({
       kind: "ended",
       turno: "t1",
+      seq: 3,
       at: at(5),
     });
     // The error alone ends nothing.
     expect(await read([...log, killed])).toEqual(runs("t1", 3, "spare"));
+  });
+
+  it("goes by the last turn that began: bb can note the end of the one before late, behind that beginning", async () => {
+    const log = [identity(1), env(2, "spare"), started(3, "t1"), started(4, "t2")];
+    expect(await read([...log, completed(5, "t1")])).toEqual(
+      runs("t2", 4, "spare"),
+    );
+    expect(
+      await read([...log, completed(5, "t2"), completed(6, "t1")]),
+    ).toMatchObject({ kind: "ended", turno: "t2" });
+    // An end with no beginning in sight proves nothing.
+    expect(await read([completed(5, "t1")])).toMatchObject({ kind: "unread" });
   });
 
   it("asks nothing more of a turn already seen, and all of another one", async () => {
@@ -222,7 +236,7 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
       (row) => [{ ...row, data: { ...row.data, providerThreadId: undefined } }],
     ],
     ["no thread", (row) => [{ ...row, threadId: undefined }]],
-    ["more than asked", (row) => [row, row]],
+    ["more than asked", (row) => Array.from({ length: 11 }, () => row)],
     [
       "a turn of a tool call, not the thread's",
       (row) => [{ ...row, data: { ...row.data, parentToolCallId: "c1" } }],
@@ -238,9 +252,9 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
   });
 
   it("refuses an end with a status it does not know", async () => {
-    expect(await read([completed(3, "t1", "paused")])).toMatchObject({
-      kind: "unread",
-    });
+    expect(
+      await read([started(2, "t1"), completed(3, "t1", "paused")]),
+    ).toMatchObject({ kind: "unread", why: expect.stringContaining("status") });
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -452,7 +466,8 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
 
   it("a turn whose end was not announced goes as it is read, also long after and never seen; the one before it ends nothing", async () => {
     const ofC = logRows(at, "c");
-    const w = world({ a: onSpare, c: [ofC.completed(3, "t0")] });
+    const t0 = [ofC.started(2, "t0"), ofC.completed(3, "t0")];
+    const w = world({ a: onSpare, c: t0 });
     w.begins("a");
     await w.pass();
     // Asked for after t0 ended: its own start is not in the log yet.
@@ -473,12 +488,64 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
       "c null null sin plaza",
     ]);
     w.logs.c = [
-      ofC.completed(3, "t0"),
+      ...t0,
       ofC.started(5, "t1"),
       ofC.completed(6, "t1", "failed"),
     ];
     await w.pass();
     expect(w.table()).toEqual(["b null null sin plaza"]);
+  });
+
+  it("the end of the turn before noted late, behind the new one's beginning, does not end the new one", async () => {
+    const w = world({ a: onSpare });
+    w.begins("a");
+    await w.pass();
+    w.corre.ends("a");
+    w.begins("a");
+    w.logs.a = [...onSpare, started(4, "t2")];
+    await w.pass();
+    expect(w.table()).toEqual(["a t2 spare visto"]);
+    w.logs.a.push(completed(5, "t1"));
+    await w.pass();
+    expect(w.table()).toEqual(["a t2 spare visto"]);
+    expect(w.corre.endedTurn("a")).toBeUndefined();
+  });
+
+  it.each([true, false])("... nor noted before that beginning is (the end of the one before announced: %s)", async (announced) => {
+    const w = world({ a: onSpare });
+    w.begins("a");
+    await w.pass();
+    if (announced) w.corre.ends("a");
+    w.begins("a", "main");
+    // Nor is the turn before, not ended in the log yet, taken for the new one.
+    await w.pass();
+    expect(w.table()).toEqual(["a null main sin comprobar"]);
+    w.logs.a = [...onSpare, { ...completed(4, "t1"), createdAt: NOW + MIN }];
+    await w.pass();
+    expect(w.table()).toEqual(["a null main sin comprobar"]);
+    // Noted a moment before the turn was announced: its own all the same.
+    w.logs.a.push({ ...started(5, "t2"), createdAt: NOW - 5 });
+    await w.pass();
+    expect(w.table()).toEqual(["a t2 spare visto"]);
+    w.logs.a.push({ ...completed(6, "t2"), createdAt: NOW + 2 * MIN });
+    await w.pass();
+    expect(w.table()).toEqual([]);
+    expect(w.corre.endedTurn("a")).toBe("t2");
+  });
+
+  it("an answer older than what is known changes nothing", async () => {
+    const w = world({ a: [...onSpare, started(6, "t2")] });
+    w.begins("a");
+    await w.pass();
+    for (const old of [onSpare, [...onSpare, completed(4, "t1")]]) {
+      w.logs.a = old;
+      await w.pass();
+      expect(w.table()).toEqual(["a t2 spare visto"]);
+    }
+    // A later one, begun and ended between two looks, ended the known one too.
+    w.logs.a = [...onSpare, started(6, "t2"), started(8, "t3"), completed(9, "t3")];
+    await w.pass();
+    expect(w.table()).toEqual([]);
   });
 
   it("goes with its turn's end or its thread, never for missing from a list", async () => {
