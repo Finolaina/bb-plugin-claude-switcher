@@ -238,8 +238,19 @@ interface Row {
   proyecto: string;
   /** The seat its dispatch took. */
   reservada: string | null;
-  /** The last turn of the thread known as this one was announced: never this one, whatever the log says of it since. */
+  /**
+   * The last turn of the thread known as this one was announced. Its end is
+   * not this one's; and it is this one, announced again as its machine came
+   * back, only once the log says twice that it goes on: the start of one
+   * just sent takes a moment to be noted.
+   */
   previo: string | null;
+  /** The log said once, since the announcement, that `previo` goes on. */
+  sigue: boolean;
+  /** Found before its announcement, which is still to come. */
+  porAvisar: boolean;
+  /** When it was announced, its turn read before: one ended by then is not the one announced. */
+  avisado: number | null;
   turno: string | null;
   /** Where in the log its turn began; -1 while that is not known. */
   seq: number;
@@ -256,6 +267,26 @@ export interface Asked {
   row: unknown;
   seen: { turno: string; cuenta: string } | null;
 }
+
+/** A turn nothing is known of but that it began, by `desde`. */
+const unknown = (
+  proyecto: string,
+  reservada: string | null,
+  previo: string | null,
+  desde: number,
+): Row => ({
+  proyecto,
+  reservada,
+  previo,
+  sigue: false,
+  porAvisar: false,
+  avisado: null,
+  turno: null,
+  seq: -1,
+  cuenta: null,
+  desde,
+  fallo: null,
+});
 
 /**
  * The turns under way and where each runs. A row goes by proof (its end
@@ -278,21 +309,22 @@ export class Corre {
     now: number,
   ): void {
     this.ended.delete(hilo);
-    this.rows.set(hilo, {
-      proyecto,
-      reservada,
-      previo: this.last.get(hilo) ?? null,
-      turno: null,
-      seq: -1,
-      cuenta: null,
-      desde: now,
-      fallo: null,
-    });
+    const row = this.rows.get(hilo);
+    // The announcement that was to come, of a turn read already (Codex
+    // R2-012): all that is known of it stays.
+    this.rows.set(
+      hilo,
+      row?.porAvisar === true && row.turno !== null
+        ? { ...row, reservada, porAvisar: false, avisado: now }
+        : unknown(proyecto, reservada, this.last.get(hilo) ?? null, now),
+    );
   }
 
-  /** bb lists the thread with a turn under way (after a load). */
-  listed(hilo: string, proyecto: string, now: number): void {
-    if (!this.rows.has(hilo)) this.begins(hilo, proyecto, null, now);
+  /** bb lists the thread with a turn under way (after a load); `porAvisar`: starting still, its announcement to come. */
+  listed(hilo: string, proyecto: string, now: number, porAvisar = true): void {
+    if (this.rows.has(hilo)) return;
+    this.begins(hilo, proyecto, null, now);
+    this.rows.get(hilo)!.porAvisar = porAvisar;
   }
 
   /** The thread's turn ended. */
@@ -326,25 +358,34 @@ export class Corre {
       if (row === undefined || row !== asked) continue;
       // Of the turn before (this one's beginning is not in the log yet), or
       // an answer older than what is known: it proves nothing.
+      const before = read.kind !== "unread" && read.turno === row.previo;
+      const goesOn = before && read.kind === "runs";
       const old =
         read.kind === "unread" ||
-        read.turno === row.previo ||
+        (before && !(goesOn && row.sigue)) ||
         read.seq < row.seq;
+      if (goesOn) row.sigue = true;
       if (!old) this.last.set(hilo, read.turno);
       if (read.kind === "ended" && !old) {
-        // Nor does, with its own turn not known, an end of before it was
-        // announced.
-        if (row.turno !== null || read.at > row.desde) {
+        // Nor does an end of before it was announced.
+        const since = row.turno === null ? row.desde : row.avisado;
+        if (since === null || read.at > since) {
           this.rows.delete(hilo);
           this.ended.set(hilo, read.turno);
           continue;
+        }
+        // What was read before was of a turn over by then: this is another.
+        if (row.turno !== null) {
+          row = unknown(row.proyecto, row.reservada, read.turno, since);
+          this.rows.set(hilo, row);
         }
       } else if (read.kind === "runs" && !old) {
         // Another turn than the one known: neither its seat nor its time.
         const same = row.turno === null || row.turno === read.turno;
         row = {
           ...row,
-          ...(same ? {} : { reservada: null, fallo: null }),
+          ...(same ? {} : { reservada: null, fallo: null, avisado: null }),
+          previo: null,
           turno: read.turno,
           seq: read.seq,
           cuenta: read.cuenta,

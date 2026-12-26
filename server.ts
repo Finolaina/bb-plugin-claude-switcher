@@ -10853,7 +10853,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       const running: { id: string; projectId: string }[] = [];
       // Hidden ones too: they take no seat, but keep their project where it
       // is (Codex PLAZAS-R2-003).
-      const underWay: { id: string; projectId: string; hidden: boolean }[] = [];
+      const underWay: { id: string; projectId: string; hidden: boolean; starting: boolean }[] = [];
       // Each project's latest thread of the user, for its model (see
       // seedProjectModels; the archived ones are listed there).
       const latest = new Map<string, { id: string; updatedAt: number }>();
@@ -10875,7 +10875,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             t.providerId === CLAUDE_CODE_PROVIDER &&
             TURN_UNDER_WAY.has(t.status),
         );
-        underWay.push(...claude.map((t) => ({ id: t.id, projectId: t.projectId, hidden: notTheUsersThread(t) !== null })));
+        underWay.push(...claude.map((t) => ({ id: t.id, projectId: t.projectId, hidden: notTheUsersThread(t) !== null, starting: t.status === "starting" })));
         running.push(...claude.filter((t) => balancing() || notTheUsersThread(t) === null));
         for (const t of page) noteLatestThread(latest, t);
         if (page.length < PAGE) break;
@@ -10895,7 +10895,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         if (!ended.has(t.id)) {
           turnsUnderWay.set(t.id, t.projectId);
           if (t.hidden && !hiddenOn.has(t.id) && !hiddenUnread.has(t.id)) hiddenUnread.set(t.id, {});
-          corre.listed(t.id, t.projectId, askedAt);
+          corre.listed(t.id, t.projectId, askedAt, t.starting);
         }
       for (const id of hiddenOn.keys()) if (!turnsUnderWay.has(id)) forgetHidden(id);
       // Each project's account read once, all at once.

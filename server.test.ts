@@ -27266,6 +27266,17 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       });
     });
 
+    it.each([
+      ["starting: the announcement to come is its own", "starting", (seen: unknown) => seen],
+      ["active: announced already, the next is another turn's", "active", () => ({ hilo: "thr-a", turno: null, cuenta: "work", estado: "sin comprobar", desde: iso(NOW) })],
+    ] as const)("a turn read after a load is announced, its thread listed as %s", async (_what, status, then) => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { status } }, threadEvents: { "thr-a": onAccount("work") } }));
+      await byHand(t);
+      expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "work")]);
+      await t.active("thr-a");
+      expect((await t.health()).corre).toEqual({ tabla: [then(visto("thr-a", "work"))], diferencias: [] });
+    });
+
     it("goes with its thread, and another provider's turn is not in it", async () => {
       const t = await start(USES, atWork({ threadEvents: { "thr-a": onAccount("spare") } }));
       await t.active("thr-a");

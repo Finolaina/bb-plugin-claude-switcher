@@ -536,6 +536,79 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
     expect(w.corre.endedTurn("a")).toBe("t2");
   });
 
+  it("the announcement of a turn already read as bb listed it is its own: its account, its place in the log and its time stay", async () => {
+    const w = world({ a: onSpare });
+    w.corre.listed("a", "proj-1", NOW);
+    await w.pass();
+    w.begins("a");
+    expect(w.table()).toEqual(["a t1 spare visto"]);
+    // An older answer than what was read is one still.
+    w.logs.a = [started(2, "t0")];
+    await w.pass();
+    w.logs.a = onSpare;
+    await w.pass();
+    expect(w.table()).toEqual(["a t1 spare visto"]);
+    w.logs.a = [...onSpare, completed(4, "t1")];
+    await w.pass();
+    expect(w.table()).toEqual([]);
+    expect(w.corre.endedTurn("a")).toBe("t1");
+    // Its account not told yet: no time given again.
+    const half = world({ a: [identity(1), started(3, "t1")] });
+    half.corre.listed("a", "proj-1", NOW);
+    await half.pass();
+    half.now += 9 * MIN;
+    half.begins("a");
+    await half.pass();
+    expect(half.table()).toEqual(["a t1 work sin comprobar"]);
+    half.now += MIN;
+    expect(half.table()).toEqual(["a t1 null sin plaza"]);
+  });
+
+  it.each<[string, (w: ReturnType<typeof world>) => void]>([
+    ["the end of the first announced", (w) => w.corre.ends("a")],
+    ["the first announced before", (w) => w.begins("a")],
+    // Only the log says it, when it is read again.
+    ["the end of the first lost", (w) => {
+      w.logs.a = [...onSpare, completed(4, "t1")];
+      w.now = at(5);
+    }],
+  ])("... and a later one's is another turn: %s", async (_what, meanwhile) => {
+    const w = world({ a: onSpare });
+    w.corre.listed("a", "proj-1", NOW);
+    await w.pass();
+    meanwhile(w);
+    w.begins("a", "main");
+    await w.pass();
+    expect(w.table()).toEqual(["a null main sin comprobar"]);
+    // Nor does the end of the first, still the last in the log, end it.
+    w.logs.a = [...onSpare, completed(4, "t1")];
+    await w.pass();
+    expect(w.table()).toEqual(["a null main sin comprobar"]);
+    w.logs.a.push(started(6, "t2"));
+    await w.pass();
+    expect(w.table()).toEqual(["a t2 spare visto"]);
+  });
+
+  it.each([true, false])("a turn announced again (its thread failed and its machine came back; the failure announced: %s) is the same one once the log says so twice, and its end ends it", async (announced) => {
+    const w = world({ a: onSpare });
+    w.begins("a");
+    await w.pass();
+    if (announced) w.corre.ends("a");
+    w.begins("a");
+    // No answer says nothing.
+    w.down = true;
+    await w.pass();
+    w.down = false;
+    await w.pass();
+    expect(w.table()).toEqual(["a null work sin comprobar"]);
+    await w.pass();
+    expect(w.table()).toEqual(["a t1 spare visto"]);
+    w.logs.a = [...onSpare, completed(4, "t1")];
+    await w.pass();
+    expect(w.table()).toEqual([]);
+    expect(w.corre.endedTurn("a")).toBe("t1");
+  });
+
   it("an answer older than what is known changes nothing", async () => {
     const w = world({ a: [...onSpare, started(6, "t2")] });
     w.begins("a");
