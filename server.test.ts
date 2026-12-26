@@ -26757,6 +26757,29 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect(said(t)).toEqual([]);
     });
 
+    it("a turn that began with its announcement lost is found by its reservation, and stays when that expires", async () => {
+      const now = logRows((seq) => NOW + seq * 1_000, "thr-a");
+      const events: Record<string, LoggedEvent[]> = {};
+      const t = await start(USES, atWork({ threadEvents: events }));
+      await t.send("thr-a");
+      await t.send("thr-b");
+      const reserved = { hilo: "thr-b", turno: null, cuenta: "spare", estado: "reservado", desde: iso(NOW) };
+      events["thr-a"] = [now.identity(1), now.env(2, ownNote("work")), now.started(3, "t1")];
+      t.at(5_000);
+      await byHand(t);
+      const row = { hilo: "thr-a", turno: "t1", cuenta: "work", estado: "visto", desde: iso(NOW + 3_000) };
+      expect((await t.health()).corre).toEqual({ tabla: [row, reserved], diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "spare", nueva: "work" }] });
+      // The seats are as they were; one whose turn has not begun is nothing to tell.
+      expect((await t.seatsOf()).spare).toMatchObject({ running: 0, reserved: 2 });
+      expect(t.h.harness.logEntries.filter((e) => e.message.startsWith("turns under way not read"))).toEqual([]);
+      t.at(SEAT_TTL_MS + 1_000);
+      await byHand(t);
+      expect((await t.seatsOf()).spare ?? { reserved: 0 }).toMatchObject({ reserved: 0 });
+      expect((await t.health()).corre).toEqual({ tabla: [row], diferencias: [{ hilo: "thr-a", turno: "t1", hoy: null, nueva: "work" }] });
+      await t.idle("thr-a");
+      expect((await t.health()).corre).toEqual({ tabla: [], diferencias: [] });
+    });
+
     it("decides nothing: with the log telling another account, the dispatch, the seats, the answer to bb and whose a failure is are the same", async () => {
       const run = async (threadEvents: Record<string, LoggedEvent[]>) => {
         const t = await start(USES, atWork({ threadEvents, settings: { seatsMax: 1 } }));

@@ -155,7 +155,16 @@ import {
 } from "./src/usage-source-contract.js";
 import { toMeasurement, toResource } from "./src/usage-source.js";
 import { shareSessions, type SessionsIo } from "./src/sessions.js";
-import { Corre, readTurn, type Asked, type Diferencia, type Turno, type TurnRead } from "./src/corre.js";
+import {
+  Corre,
+  NOT_BEGUN,
+  readTurn,
+  type Asked,
+  type Diferencia,
+  type Reserva,
+  type Turno,
+  type TurnRead,
+} from "./src/corre.js";
 import { Seats, capacityFor, isTeamSeat, seatCeiling } from "./src/seats.js";
 import { planRebalance, type RebalanceProject } from "./src/rebalance.js";
 import {
@@ -1978,6 +1987,14 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * here takes, frees or chooses a seat or an account.
    */
   const corre = new Corre();
+  const reservas = (): Reserva[] =>
+    seats.reservations().map(({ threadId, account, at }) => ({
+      threadId,
+      account: seatName(account),
+      at,
+      proyecto: seatProjects.get(threadId) ?? "",
+      plaza: seats.turnOf(threadId),
+    }));
   /**
    * The table, and the turns counted today on another account. Null till
    * the turns under way were listed and their seats counted after a load,
@@ -1985,6 +2002,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    */
   function correNow(): { tabla: Turno[]; diferencias: Diferencia[] } | null {
     if (!underWayListed || seatsCounting) return null;
+    const reserved = reservas();
     const tabla = corre.table(
       deps.now(),
       (projectId) => {
@@ -1992,7 +2010,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         const seat = home === undefined ? null : seatFor(home);
         return seat === UNKNOWN_SEAT ? null : seat;
       },
-      seats.reservations().map((r) => ({ ...r, account: seatName(r.account) })),
+      reserved,
     );
     // A hidden turn has no seat by the rules: where it is taken to run. With
     // the calculation on it has one, or is not counted (Codex R2-002).
@@ -2000,6 +2018,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     const seated = new Set(seats.oldTurns(deps.now(), -Infinity).map((s) => s.threadId));
     for (const threadId of seated)
       counted.set(threadId, seatName(seats.seatOf(threadId)!.account));
+    // A turn begun by the log and not announced counts where it was reserved.
+    for (const { hilo, estado } of tabla) {
+      const held = reserved.find((r) => r.threadId === hilo);
+      if (held !== undefined && estado !== "reservado") counted.set(hilo, held.account);
+    }
     return {
       tabla,
       diferencias: corre
@@ -2064,7 +2087,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         return lookAtTurns();
       }));
     correLooking = (async () => {
-      const left = corre.asked();
+      const left = corre.asked(reservas());
       const reads: (Asked & { read: TurnRead })[] = [];
       const end = new AbortController();
       const timer = setTimeout(() => end.abort(), LOOK_LIMIT_MS);
@@ -2075,8 +2098,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         }),
       );
       clearTimeout(timer);
-      corre.apply(reads, deps.now());
-      const why = reads.flatMap(({ read }) => ("why" in read && read.why !== undefined ? [read.why] : []))[0];
+      corre.apply(reads, deps.now(), reservas());
+      const why = reads.flatMap(({ read, reservado }) =>
+        "why" in read && read.why !== undefined && !(reservado && read.why === NOT_BEGUN) ? [read.why] : [],
+      )[0];
       if (why !== undefined) warnOnce(`turns under way not read in bb's log (told as not checked): ${why}`);
       for (const { hilo, turno, hoy, nueva } of correNow()?.diferencias ?? [])
         warnOnce(

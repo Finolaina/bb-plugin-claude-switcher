@@ -5,7 +5,13 @@ import {
   type LogQuery,
   type LogRow,
 } from "./bb-log-fixture.js";
-import { accountAt, Corre, readTurn, type AccountOf } from "./corre.js";
+import {
+  accountAt,
+  Corre,
+  readTurn,
+  type AccountOf,
+  type Reserva,
+} from "./corre.js";
 
 const NOW = 1_000_000_000_000;
 const MIN = 60_000;
@@ -339,10 +345,12 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
       logs,
       now: NOW,
       down: false,
+      /** The seats reserved now. */
+      held: [] as Reserva[],
       /** What the refresh reads, not applied yet. */
       reads: () =>
         Promise.all(
-          corre.asked().map(async (ask) => ({
+          corre.asked(w.held).map(async (ask) => ({
             ...ask,
             read: await readTurn(
               async (args) => {
@@ -355,11 +363,11 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
             ),
           })),
         ),
-      pass: async () => corre.apply(await w.reads(), w.now),
+      pass: async () => corre.apply(await w.reads(), w.now, w.held),
       /** One line per thread; the project's account is work. */
       table: () =>
         corre
-          .table(w.now, () => "work", [])
+          .table(w.now, () => "work", w.held)
           .map((t) => `${t.hilo} ${t.turno} ${t.cuenta} ${t.estado}`),
       begins: (hilo: string, reservada: string | null = null) =>
         corre.begins(hilo, "proj-1", reservada, w.now),
@@ -415,6 +423,94 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
         desde: NOW + 1,
       },
     ]);
+  });
+
+  const reserve = (threadId: string, account: string, when: number): Reserva => ({
+    threadId,
+    account,
+    at: when,
+    proyecto: "proj-1",
+    plaza: {},
+  });
+
+  it("a reservation whose turn began by the log, its announcement lost, is that turn: it stays as the reservation goes, till its end", async () => {
+    const w = world({ a: onSpare });
+    w.held = [reserve("a", "main", NOW)];
+    expect(w.table()).toEqual(["a null main reservado"]);
+    await w.pass();
+    expect(w.table()).toEqual(["a t1 spare visto"]);
+    w.held = [];
+    await w.pass();
+    expect(w.table()).toEqual(["a t1 spare visto"]);
+    // Announced at last: the same one.
+    w.begins("a");
+    expect(w.table()).toEqual(["a t1 spare visto"]);
+    w.logs.a = [...onSpare, completed(4, "t1")];
+    await w.pass();
+    expect(w.table()).toEqual([]);
+    expect(w.corre.endedTurn("a")).toBe("t1");
+  });
+
+  it("... and with its account not told, on the reserved one for its ten minutes", async () => {
+    const w = world({ a: [identity(1), started(3, "t1")] });
+    w.held = [reserve("a", "main", NOW)];
+    await w.pass();
+    w.held = [];
+    w.now += 10 * MIN - 1;
+    // Announced or not.
+    w.begins("a");
+    expect(w.table()).toEqual(["a t1 main sin comprobar"]);
+    w.now += 1;
+    expect(w.table()).toEqual(["a t1 null sin plaza"]);
+    w.logs.a = onSpare;
+    await w.pass();
+    expect(w.table()).toEqual(["a t1 spare visto"]);
+  });
+
+  it.each<[string, (w: ReturnType<typeof world>) => Promise<void> | void]>([
+    ["began before it was reserved", (w) => {
+      w.held = [reserve("a", "main", at(4))];
+    }],
+    ["is the last one known of the thread", async (w) => {
+      w.begins("a");
+      await w.pass();
+      w.corre.ends("a");
+    }],
+    ["ended already", (w) => {
+      w.logs.a = [...onSpare, completed(4, "t1")];
+    }],
+    ["was not read", (w) => {
+      w.down = true;
+    }],
+  ])("a reservation stays one while the last turn in the log %s", async (_what, before) => {
+    const w = world({ a: onSpare });
+    w.held = [reserve("a", "main", NOW)];
+    await before(w);
+    for (let i = 0; i < 3; i += 1) await w.pass();
+    expect(w.table()).toEqual(["a null main reservado"]);
+    w.held = [];
+    expect(w.table()).toEqual([]);
+  });
+
+  it.each<[string, (w: ReturnType<typeof world>) => void, string[]]>([
+    ["another took its place", (w) => {
+      w.held = [reserve("a", "main", NOW)];
+    }, ["a null main reservado"]],
+    ["it was let go", (w) => {
+      w.held = [];
+    }, []],
+    ["its turn was announced", (w) => {
+      w.held = [];
+      w.begins("a", "main");
+    }, ["a null main sin comprobar"]],
+  ])("what was read for a reservation says nothing once %s", async (_what, meanwhile, then) => {
+    const w = world({ a: onSpare });
+    w.held = [reserve("a", "main", NOW)];
+    const reads = await w.reads();
+    expect(reads).toMatchObject([{ hilo: "a", read: { kind: "runs", turno: "t1" } }]);
+    meanwhile(w);
+    w.corre.apply(reads, w.now, w.held);
+    expect(w.table()).toEqual(then);
   });
 
   it("what was seen stays through any time without a read, till the turn is another", async () => {

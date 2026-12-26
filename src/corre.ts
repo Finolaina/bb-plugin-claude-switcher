@@ -170,6 +170,9 @@ export type TurnRead =
   | { kind: "ended"; turno: string; seq: number; at: number }
   | { kind: "unread"; why: string };
 
+/** Why a thread whose first turn has not begun is not read. */
+export const NOT_BEGUN = "no turn begun in the log yet";
+
 const text = (error: unknown): string =>
   error instanceof z.ZodError
     ? `an answer of another shape (${error.issues[0]?.path.join(".") ?? ""}: ${error.issues[0]?.message ?? ""})`
@@ -205,7 +208,7 @@ export async function readTurn(
   }
   const begun = edges.find((r) => r.type === "turn/started");
   if (begun === undefined)
-    return { kind: "unread", why: "no turn begun in the log yet" };
+    return { kind: "unread", why: NOT_BEGUN };
   const { seq } = begun;
   const turno = begun.scope.turnId;
   const end = edges.find(
@@ -271,11 +274,21 @@ interface Row {
   fallo: number | null;
 }
 
-/** One thread to read: `row` is what it was then, and `seen` its turn if its account is known. */
+/** A seat reserved for a turn not begun, as far as was announced. `plaza`: the seat itself, another each time one is reserved. */
+export interface Reserva {
+  threadId: string;
+  account: string;
+  at: number;
+  proyecto: string;
+  plaza: unknown;
+}
+
+/** One thread to read: `row` is what it was then (the seat, of one only `reservado`), and `seen` its turn if its account is known. */
 export interface Asked {
   hilo: string;
   row: unknown;
   seen: { turno: string; cuenta: string } | null;
+  reservado: boolean;
 }
 
 /** A turn nothing is known of but that it began, by `desde`. */
@@ -325,7 +338,12 @@ export class Corre {
     this.rows.set(
       hilo,
       row?.porAvisar === true && row.turno !== null
-        ? { ...row, reservada, porAvisar: false, avisado: now }
+        ? {
+            ...row,
+            reservada: reservada ?? row.reservada,
+            porAvisar: false,
+            avisado: now,
+          }
         : unknown(proyecto, reservada, this.last.get(hilo) ?? null, now),
     );
   }
@@ -352,23 +370,65 @@ export class Corre {
     this.last.delete(hilo);
   }
 
-  /** What a refresh reads: every row, seen or not. */
-  asked(): Asked[] {
-    return [...this.rows].map(([hilo, row]) => ({
-      hilo,
-      row,
-      seen:
-        row.turno === null || row.cuenta === null
-          ? null
-          : { turno: row.turno, cuenta: row.cuenta },
-    }));
+  /** What a refresh reads: every row, seen or not, and every seat reserved. */
+  asked(reservas: readonly Reserva[] = []): Asked[] {
+    return [
+      ...[...this.rows].map(([hilo, row]) => ({
+        hilo,
+        row,
+        seen:
+          row.turno === null || row.cuenta === null
+            ? null
+            : { turno: row.turno, cuenta: row.cuenta },
+        reservado: false,
+      })),
+      ...reservas
+        .filter((r) => !this.rows.has(r.threadId))
+        .map((r) => ({
+          hilo: r.threadId,
+          row: r.plaza,
+          seen: null,
+          reservado: true,
+        })),
+    ];
   }
 
-  /** Everything a refresh read, in one step: nothing sees half of it. */
-  apply(reads: readonly (Asked & { read: TurnRead })[], now: number): void {
+  /** The turn of a reservation began by the log: a row from now on, whatever becomes of the reservation (Codex R2-011). */
+  private found(r: Reserva, read: TurnRead, now: number): void {
+    const hilo = r.threadId;
+    // One of before the reservation is not its turn.
+    if (
+      read.kind !== "runs" ||
+      read.desde <= r.at ||
+      read.turno === this.last.get(hilo)
+    )
+      return;
+    this.last.set(hilo, read.turno);
+    this.ended.delete(hilo);
+    this.rows.set(hilo, {
+      ...unknown(r.proyecto, r.account, null, read.desde),
+      porAvisar: true,
+      turno: read.turno,
+      seq: read.seq,
+      cuenta: read.cuenta,
+      fallo: read.cuenta === null ? now : null,
+    });
+  }
+
+  /** Everything a refresh read, in one step: nothing sees half of it. `reservas`: the seats reserved now. */
+  apply(
+    reads: readonly (Asked & { read: TurnRead })[],
+    now: number,
+    reservas: readonly Reserva[] = [],
+  ): void {
     for (const { hilo, row: asked, read } of reads) {
       let row = this.rows.get(hilo);
-      if (row === undefined || row !== asked) continue;
+      if (row === undefined) {
+        const held = reservas.find((r) => r.plaza === asked);
+        if (held !== undefined) this.found(held, read, now);
+        continue;
+      }
+      if (row !== asked) continue;
       // Of the turn before (this one's beginning is not in the log yet), or
       // an answer older than what is known: it proves nothing.
       const before = read.kind !== "unread" && read.turno === row.previo;
