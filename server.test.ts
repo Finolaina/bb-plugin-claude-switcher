@@ -27072,6 +27072,23 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect(await t.health()).toEqual(before);
     });
 
+    it("the seats and the turns `health` tells are of one moment", async () => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("work") } }));
+      let go = () => {};
+      const held = new Promise<void>((r) => (go = r));
+      t.h.harness.sdk.stub("threads.queue.list", async () => {
+        await held;
+        return [];
+      });
+      const asking = t.health();
+      await settled();
+      await t.idle("thr-a");
+      go();
+      const told = await asking;
+      expect(told.cuentas.find((c: { nombre: string }) => c.nombre === "work").plazas).toMatchObject({ usadas: 1 });
+      expect(told.corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+    });
+
     it("a hidden turn is told too, by the rules compared with where it started", async () => {
       const hidden: Partial<ThreadResponse> = { visibility: "hidden" };
       const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": hidden }, threadEvents: { "thr-a": onAccount("work") } }));

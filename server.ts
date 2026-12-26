@@ -10149,7 +10149,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   async function health(): Promise<HealthReport> {
     if (accounts.length === 0) await discover();
     const now = deps.now();
+    // Both of one moment: nothing is awaited between them (Codex R2-009).
     const taken = seatsState();
+    const corre = correTold();
     // What the policy may choose, whatever the model (Codex ULTRA-R06): a
     // read it no longer trusts is no usable account here either.
     const trusted = new Set(collector.usable(maxReadAgeMs()).map((a) => a.name));
@@ -10168,7 +10170,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         .filter(([name]) => refusing(name))
         .map(([account, at]) => ({ account, http: refusedHttp.get(account) ?? null, until: at + REFUSAL_MS })),
       red: networkRuns(now),
-      corre: correTold(),
+      corre,
       // huecoOpus and fablePerdida per Max or Ultra account (0.2.48).
       ...(current.preferredModel === ""
         ? {}
