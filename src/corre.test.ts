@@ -157,6 +157,12 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
     }
   });
 
+  it("asks for no older page of a log that has none", async () => {
+    const log = bb([env(2, "spare"), started(3, "t1")]);
+    await readTurn(log.list, null, accountOf);
+    expect(log.asked).toHaveLength(2);
+  });
+
   it("does not know what it could not read, and keeps the turn it did", async () => {
     const down = async () => {
       throw new Error("HTTP 503");
@@ -375,6 +381,32 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
         desde: at(3),
       },
     ]);
+  });
+
+  it("another turn never seen has neither the seat nor the time of the one before", async () => {
+    const w = world({ a: [identity(1), started(3, "t1")] });
+    w.begins("a", "main");
+    await w.pass();
+    expect(w.table()).toEqual(["a t1 main sin comprobar"]);
+    w.now += 9 * MIN;
+    w.logs.a = [
+      ...w.logs.a!,
+      completed(4, "t1"),
+      identity(5),
+      started(6, "t2"),
+    ];
+    await w.pass();
+    w.now += 9 * MIN;
+    expect(w.table()).toEqual(["a t2 work sin comprobar"]);
+  });
+
+  it("a turn seen that ended in the instant it began goes too", async () => {
+    const w = world({ a: onSpare });
+    w.begins("a");
+    await w.pass();
+    w.logs.a = [...onSpare, { ...completed(4, "t1"), createdAt: at(3) }];
+    await w.pass();
+    expect(w.table()).toEqual([]);
   });
 
   it("a turn whose end was not announced goes as it is read, also long after and never seen; the one before it ends nothing", async () => {
