@@ -27006,6 +27006,37 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
     });
 
+    it.each([
+      ["is still being read", false],
+      ["could not be read", true],
+    ])("a hidden turn whose account by the rules %s is not compared", async (_what, fails) => {
+      let hold: Promise<void> | null = null;
+      let go = () => {};
+      const beforeEnvRead = async () => {
+        const held = hold;
+        hold = null;
+        await held;
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("spare") }, beforeEnvRead }));
+      hold = new Promise<void>((resolve, reject) => (go = fails ? () => reject(new Error("HTTP 503")) : resolve));
+      const beginning = t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "spare")], diferencias: [] });
+      go();
+      await beginning;
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre.diferencias).toEqual(fails ? [] : [{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: "spare" }]);
+      expect(said(t)).toHaveLength(fails ? 0 : 1);
+    });
+
+    it("nor is one found under way after a load with nothing noted of where it started", async () => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { ...active, visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("work") } }));
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+    });
+
     it("with the calculation on, a hidden turn that took no seat is told as not counted, whatever was noted of it by the rules", async () => {
       // Its project's account read slowly after a load, and then whether it goes on not answered: it is left uncounted.
       let clock = NOW;

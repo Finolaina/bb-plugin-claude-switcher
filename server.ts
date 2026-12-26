@@ -1040,6 +1040,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   const given = new Map<string, { account: string; projectId: string; at: number; asked?: true; seen?: true }>();
   /** By the rules, where each hidden turn under way started: it takes no seat till the calculation comes on. */
   const hiddenOn = new Map<string, string>();
+  /** The hidden turns under way whose account by the rules is still being read, or could not be: only for the comparison (see correNow). Each with its read. */
+  const hiddenUnread = new Map<string, object>();
   /**
    * The logins where each thread's turns met a limit though they had quota
    * to spare, and till when each is closed to that thread, and to it alone:
@@ -1995,8 +1997,12 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       tabla,
       diferencias: corre
         .differences(tabla, counted, (a, b) => seatKey(a) === seatKey(b))
-        // Its seat is still being counted.
-        .filter((d) => !starting.has(d.hilo)),
+        // Its seat is still being counted; or it takes none by the rules,
+        // and where it is taken to run is not known.
+        .filter(
+          ({ hilo }) =>
+            !starting.has(hilo) && (balancing() || !hiddenUnread.has(hilo) || seats.seatOf(hilo) !== null),
+        ),
     };
   }
   let correLooking: Promise<void> | null = null;
@@ -5894,9 +5900,13 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         deps.now(),
       );
       turnsStarted.set(thread.projectId, (turnsStarted.get(thread.projectId) ?? 0) + 1);
+      const read = {};
+      if (notTheUsersThread(thread) === null) hiddenUnread.delete(thread.id);
+      else hiddenUnread.set(thread.id, read);
       if (!balancing() && notTheUsersThread(thread) !== null)
         void projectAccount(thread.projectId).then(
           (home) => {
+            if (hiddenUnread.get(thread.id) === read) hiddenUnread.delete(thread.id);
             const account = home.bare ? current.defaultAccountName : home.account;
             if (account === null || !turnsUnderWay.has(thread.id)) return;
             hiddenOn.set(thread.id, account);
@@ -6027,6 +6037,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     underWayAtLoad.delete(thread.id);
     turnsUnderWay.delete(thread.id);
     corre.ends(thread.id);
+    hiddenUnread.delete(thread.id);
     // Reserved too: a turn that ended needs none (its next asks again,
     // and one that starts unannounced is counted as it starts).
     releaseSeat(thread.id, "its turn ended");
@@ -6040,6 +6051,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     underWayAtLoad.delete(thread.id);
     turnsUnderWay.delete(thread.id);
     corre.gone(thread.id);
+    hiddenUnread.delete(thread.id);
     releaseSeat(thread.id, "the thread is gone");
     seatReadWaits.delete(thread.id);
     seatGenerations.delete(thread.id);
@@ -9164,6 +9176,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     forgetStart(event.threadId);
     turnsUnderWay.delete(event.threadId);
     corre.ends(event.threadId);
+    hiddenUnread.delete(event.threadId);
     releaseSeat(event.threadId, "its turn failed");
     noteTurnEnd(event.threadId);
     if (!current.autoSwitch) return;
@@ -10814,7 +10827,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       const running: { id: string; projectId: string }[] = [];
       // Hidden ones too: they take no seat, but keep their project where it
       // is (Codex PLAZAS-R2-003).
-      const underWay: { id: string; projectId: string }[] = [];
+      const underWay: { id: string; projectId: string; hidden: boolean }[] = [];
       // Each project's latest thread of the user, for its model (see
       // seedProjectModels; the archived ones are listed there).
       const latest = new Map<string, { id: string; updatedAt: number }>();
@@ -10833,7 +10846,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             t.providerId === CLAUDE_CODE_PROVIDER &&
             TURN_UNDER_WAY.has(t.status),
         );
-        underWay.push(...claude);
+        underWay.push(...claude.map((t) => ({ id: t.id, projectId: t.projectId, hidden: notTheUsersThread(t) !== null })));
         running.push(...claude.filter((t) => balancing() || notTheUsersThread(t) === null));
         for (const t of page) noteLatestThread(latest, t);
         if (page.length < PAGE) break;
@@ -10852,6 +10865,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       for (const t of underWay)
         if (!ended.has(t.id)) {
           turnsUnderWay.set(t.id, t.projectId);
+          if (t.hidden && !hiddenOn.has(t.id) && !hiddenUnread.has(t.id)) hiddenUnread.set(t.id, {});
           corre.listed(t.id, t.projectId, listedAt);
         }
       for (const id of hiddenOn.keys()) if (!turnsUnderWay.has(id)) forgetHidden(id);
