@@ -15,6 +15,7 @@ Todo se cuenta en hilos. Para cada cuenta:
 - Con menos hilos que esos, va a perder cuota: sus puntos son gratis. Entre las que están así gana la que se reinicia
   antes.
 - Con tantos o más, se agota antes del reinicio: sus puntos son caros. Va detrás, primero la que menos corta está.
+- Cuántos hilos mete a la vez en una Team depende de lo que le quede de sesión: con la sesión recién empezada caben al menos 3 (team4 tuvo 3 el 2026-12-26 a las 16:31, sin ningún corte). No hay un tope fijo de 2; el de verdad es `seatsTeam`.
 - Una Team cuya sesión de 5 h se acabaría antes de reiniciarse, o una cuenta casi agotada que no llega a su reinicio, va
   la última: ahí el turno se corta. No se prohíbe: si no hay otra, el turno va (nadie espera con cuota en otra cuenta).
 - Fable: a Opus se le descuenta lo que Fable puede gastar de verdad en esa Ultra antes del reinicio (gasto de Fable de
