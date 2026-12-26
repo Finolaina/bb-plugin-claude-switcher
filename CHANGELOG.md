@@ -6,6 +6,13 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Añadido
+
+- `health` dice en qué cuenta corre cada turno según el registro de bb (campo
+  `corre` en `--json` y una línea en el texto) y en qué turnos eso no cuadra
+  con las plazas que se cuentan hoy. Se mira en cada refresco, también en el
+  que se pide a mano. De momento solo se mira: no cambia plazas ni cuentas.
+
 ## [0.3.5] - 2026-12-26
 
 ### Añadido
