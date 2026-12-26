@@ -193,9 +193,7 @@ export async function readTurn(
   } catch (error) {
     return { kind: "unread", why: text(error) };
   }
-  const begun = edges
-    .filter((r) => r.type === "turn/started")
-    .sort((a, b) => b.seq - a.seq)[0];
+  const begun = edges.find((r) => r.type === "turn/started");
   if (begun === undefined)
     return { kind: "unread", why: "no turn begun in the log yet" };
   const { seq } = begun;

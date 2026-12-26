@@ -27192,6 +27192,31 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect(said(t)).toHaveLength(fails ? 0 : 1);
     });
 
+    it("nor while another turn's is read, once the one before's comes", async () => {
+      const gates: (() => void)[] = [];
+      let held = false;
+      const beforeEnvRead = async () => {
+        if (held) await new Promise<void>((r) => gates.push(r));
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("spare") }, beforeEnvRead }));
+      held = true;
+      const first = t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await settled();
+      await t.idle("thr-a");
+      const second = t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await settled();
+      held = false;
+      expect(gates).toHaveLength(2);
+      gates[0]!();
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "spare")], diferencias: [] });
+      gates[1]!();
+      await Promise.all([first, second]);
+      await settled();
+      expect((await t.health()).corre.diferencias).toEqual([{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: "spare" }]);
+    });
+
     it("nor is one found under way after a load with nothing noted of where it started", async () => {
       const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { ...active, visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("work") } }));
       await byHand(t);

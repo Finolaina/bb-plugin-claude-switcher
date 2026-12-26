@@ -2003,7 +2003,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         // and where it is taken to run is not known.
         .filter(
           ({ hilo }) =>
-            !starting.has(hilo) && (balancing() || !hiddenUnread.has(hilo) || seats.seatOf(hilo) !== null),
+            !starting.has(hilo) && (balancing() || !hiddenUnread.has(hilo)),
         ),
     };
   }
