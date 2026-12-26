@@ -154,6 +154,7 @@ import {
 } from "./src/usage-source-contract.js";
 import { toMeasurement, toResource } from "./src/usage-source.js";
 import { shareSessions, type SessionsIo } from "./src/sessions.js";
+import { Corre, readTurn, type Diferencia, type Turno } from "./src/corre.js";
 import { Seats, capacityFor, isTeamSeat, seatCeiling } from "./src/seats.js";
 import { planRebalance, type RebalanceProject } from "./src/rebalance.js";
 import {
@@ -1904,8 +1905,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // A turn asked for and not started yet: its process may be a new one, not noted.
     if (turn?.type !== "turn/started") return undefined;
     const row = started[started.findIndex((r) => r.type === "thread/identity") - 1];
-    if (row?.type !== "provider.env-resolved") return undefined;
-    const own = row.data.entries.find((e) => e.name === ENV_VAR);
+    return row?.type === "provider.env-resolved" ? accountGiven(row.data.entries) : undefined;
+  }
+  /** The account of a process bb gave these variables; undefined: none of the accounts found. */
+  function accountGiven(entries: { name: string; reason?: string }[]): string | undefined {
+    const own = entries.find((e) => e.name === ENV_VAR);
     if (own === undefined) return current.defaultAccountName;
     const reason = own.reason ?? null;
     const name = accountFromNote(reason) ?? /^Claude Switcher: cuenta (.+) para este hilo$/.exec(reason ?? "")?.[1];
@@ -1960,6 +1964,72 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         bb.log.info(`thread ${threadId}: running on ${seatName(key)}; its process started there; ${occupancy(key)}`);
       }),
     );
+  }
+  /**
+   * Where each turn under way runs by bb's log alone (src/corre.ts;
+   * docs/rediseno-2026-12-26/PLAN.md, delivery 2). Only looked at: nothing
+   * here takes, frees or chooses a seat or an account.
+   */
+  const corre = new Corre();
+  /**
+   * The table, and the turns counted today on another account. Null till
+   * the turns under way were listed and their seats counted after a load.
+   */
+  function correNow(): { tabla: Turno[]; diferencias: Diferencia[] } | null {
+    if (!underWayListed || !seatsReady) return null;
+    const tabla = corre.table(
+      deps.now(),
+      (projectId) => {
+        const home = lastHomes.get(projectId);
+        const seat = home === undefined ? null : seatFor(home);
+        return seat === UNKNOWN_SEAT ? null : seat;
+      },
+      seats.reservations().map((r) => ({ ...r, account: seatName(r.account) })),
+    );
+    // A hidden turn has no seat by the rules: where it is taken to run.
+    const counted = new Map(hiddenOn);
+    for (const { threadId } of seats.oldTurns(deps.now(), -Infinity))
+      counted.set(threadId, seatName(seats.seatOf(threadId)!.account));
+    return {
+      tabla,
+      diferencias: corre
+        .differences(tabla, counted, (a, b) => seatKey(a) === seatKey(b))
+        // Its seat is still being counted.
+        .filter((d) => !starting.has(d.hilo)),
+    };
+  }
+  let correLooking: Promise<void> | null = null;
+  /** Reads every turn under way in bb's log, and notes each new difference once. The last step of a refresh, which it never fails. */
+  function lookAtTurns(): Promise<void> {
+    correLooking ??= (async () => {
+      const reads = await Promise.all(
+        corre.asked().map(async (ask) => {
+          const threadId = ask.hilo;
+          const read = await within(
+            readTurn((args) => bb.sdk.threads.events.list({ ...args, threadId }), ask.seen, accountGiven),
+            DISPATCH_LIMIT_MS,
+            `thread ${threadId}: its turn not read in bb's log`,
+          );
+          return { ...ask, read: typeof read === "object" ? read.value : ({ kind: "unread", why: "no answer in time" } as const) };
+        }),
+      );
+      corre.apply(reads, deps.now());
+      const why = reads.flatMap(({ read }) => ("why" in read && read.why !== undefined ? [read.why] : []))[0];
+      if (why !== undefined) warnOnce(`turns under way not read in bb's log (told as not checked): ${why}`);
+      for (const { hilo, turno, hoy, nueva } of correNow()?.diferencias ?? [])
+        warnOnce(
+          `thread ${hilo}, turn ${turno}: ${hoy === null ? "not counted" : `counted on ${hoy}`}, but by bb's log it ${nueva === null ? "ended" : `runs on ${nueva}`}`,
+        );
+    })()
+      .catch((error: unknown) =>
+        bb.log.warn(
+          `the turns under way were not compared with bb's log: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      )
+      .finally(() => {
+        correLooking = null;
+      });
+    return correLooking;
   }
   /** The turns not counted, or not where they run, put right: after each refresh and as the calculation comes on. */
   async function countTurns(): Promise<void> {
@@ -4097,6 +4167,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           `the threads standing still were not looked for: ${error instanceof Error ? error.message : String(error)}`,
         ),
       );
+      await lookAtTurns();
       return state();
     },
     async project_set_account({ projectId, account }) {
@@ -5806,6 +5877,13 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     // keeps the project there (Codex PLAZAS-R2-003).
     if (thread.providerId === CLAUDE_CODE_PROVIDER) {
       turnsUnderWay.set(thread.id, thread.projectId);
+      const held = seats.seatOf(thread.id);
+      corre.begins(
+        thread.id,
+        thread.projectId,
+        held?.state === "reserved" ? seatName(held.account) : null,
+        deps.now(),
+      );
       turnsStarted.set(thread.projectId, (turnsStarted.get(thread.projectId) ?? 0) + 1);
       if (!balancing() && notTheUsersThread(thread) !== null)
         void projectAccount(thread.projectId).then(
@@ -5939,6 +6017,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     forgetStart(thread.id);
     underWayAtLoad.delete(thread.id);
     turnsUnderWay.delete(thread.id);
+    corre.ends(thread.id);
     // Reserved too: a turn that ended needs none (its next asks again,
     // and one that starts unannounced is counted as it starts).
     releaseSeat(thread.id, "its turn ended");
@@ -5951,6 +6030,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     forgetStart(thread.id);
     underWayAtLoad.delete(thread.id);
     turnsUnderWay.delete(thread.id);
+    corre.ends(thread.id);
     releaseSeat(thread.id, "the thread is gone");
     seatReadWaits.delete(thread.id);
     seatGenerations.delete(thread.id);
@@ -9074,6 +9154,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     underWayAtLoad.delete(event.threadId);
     forgetStart(event.threadId);
     turnsUnderWay.delete(event.threadId);
+    corre.ends(event.threadId);
     releaseSeat(event.threadId, "its turn failed");
     noteTurnEnd(event.threadId);
     if (!current.autoSwitch) return;
@@ -9778,6 +9859,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             `the projects on an account that cannot run were not looked at: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
+        await lookAtTurns();
         await sleep(Math.max(1, current.refreshMinutes) * 60_000, signal);
       }
     },
@@ -10043,6 +10125,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         .filter(([name]) => refusing(name))
         .map(([account, at]) => ({ account, http: refusedHttp.get(account) ?? null, until: at + REFUSAL_MS })),
       red: networkRuns(now),
+      corre: correNow(),
       // huecoOpus and fablePerdida per Max or Ultra account (0.2.48).
       ...(current.preferredModel === ""
         ? {}
@@ -10373,6 +10456,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           options: { json: JSON_OPTION },
           async run({ options }) {
             await refreshByHand();
+            await lookAtTurns();
             const s = await state();
             return {
               exitCode: 0,
@@ -10757,7 +10841,10 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       // Under way as bb lists them, whatever their seat's read says (Codex
       // PLAZAS-002); not one that ended meanwhile.
       for (const t of underWay)
-        if (!ended.has(t.id)) turnsUnderWay.set(t.id, t.projectId);
+        if (!ended.has(t.id)) {
+          turnsUnderWay.set(t.id, t.projectId);
+          corre.listed(t.id, t.projectId, listedAt);
+        }
       for (const id of hiddenOn.keys()) if (!turnsUnderWay.has(id)) forgetHidden(id);
       // Each project's account read once, all at once.
       const reads = new Map<string, Promise<ProjectAccount | null>>();

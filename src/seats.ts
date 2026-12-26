@@ -420,6 +420,13 @@ export class Seats {
       .map(([threadId, turn]) => ({ threadId, turn }));
   }
 
+  /** The seats reserved for turns not begun, each since when. */
+  reservations(): { threadId: string; account: string; at: number }[] {
+    return [...this.seats]
+      .filter(([, s]) => s.state === "reserved")
+      .map(([threadId, { account, at }]) => ({ threadId, account, at }));
+  }
+
   /** The thread's running turn: another one of it is another value. */
   turnOf(threadId: string): unknown {
     return this.seats.get(threadId);
