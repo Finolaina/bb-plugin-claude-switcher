@@ -26927,6 +26927,34 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(await t.envOf("thr-a")).toEqual(dir("spare"));
   });
 
+  it("`list` shows the projects pinned by hand, to which account and since when; let go of, it says so and they leave (26-dic: 19 nobody saw)", async () => {
+    const t = await start(USES, { dirs: () => ["spare", "work"], kvPreset: { pins: { "proj-gone": "work" } } });
+    const list = async () => (await t.h.harness.behavior.runCli(["list"])).stdout;
+    const cli = (...args: string[]) => t.h.harness.behavior.runCli(args);
+    t.at(60_000);
+    await cli("use", "proj-1", "spare");
+    const since = new Date(NOW + 60_000).toISOString();
+    expect(await list()).toContain(`\npinned by hand (2):\nproj-gone (no longer in bb) → work\nWebsite → spare · ${since}\n`);
+    expect(JSON.parse((await cli("list", "--json")).stdout).pinned).toEqual([
+      { projectId: "proj-gone", name: null, account: "work", since: null },
+      { projectId: "proj-1", name: "Website", account: "spare", since: NOW + 60_000 },
+    ]);
+    expect(await kvOf(t, "pins-at")).toEqual({ "proj-1": NOW + 60_000 });
+    expect((await cli("use", "proj-1", "default")).stdout).toBe("Website → default (unpinned)\n");
+    expect((await cli("history")).stdout).toMatch(/spare → main\tReleased by hand/);
+    // One bb no longer has is let go of by its id, and pinned to nothing.
+    expect((await cli("use", "proj-gone", "spare")).exitCode).toBe(1);
+    expect((await cli("use", "proj-gone", "default")).stdout).toBe("proj-gone → default (unpinned)\n");
+    expect(await list()).not.toContain("pinned by hand");
+    expect([await kvOf(t, "pins"), await kvOf(t, "pins-at")]).toEqual([{}, {}]);
+  });
+
+  it("... and since when is kept over a reload", async () => {
+    const t = await start(USES, { kvPreset: { pins: { "proj-1": "spare" }, "pins-at": { "proj-1": NOW - 5, "proj-2": NOW } } });
+    const pinned = async () => JSON.parse((await t.h.harness.behavior.runCli(["list", "--json"])).stdout).pinned;
+    expect(await pinned()).toEqual([{ projectId: "proj-1", name: "Website", account: "spare", since: NOW - 5 }]);
+  });
+
   // ---- The review's findings (Codex Astra r1, code-reviewer r1; 2026-12-25)
 
   it("a variable set outside after the project's was taken away is never touched, nor its threads (BAL-001, H1, R2-005)", async () => {
