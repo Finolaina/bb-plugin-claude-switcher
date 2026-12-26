@@ -2005,10 +2005,21 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         ),
     };
   }
+  /** The look at the turns under way, and the one asked for since it began (see askBannersAgain). */
   let correLooking: Promise<void> | null = null;
-  /** Reads every turn under way in bb's log, and notes each new difference once. The last step of a refresh, which it never fails. */
+  let correNext: Promise<void> | null = null;
+  /**
+   * Reads every turn under way in bb's log, and notes each new difference
+   * once. The last step of a refresh, which it never fails. Asked while one
+   * runs, it looks once more after it, at the turns of then (Codex R2-006).
+   */
   function lookAtTurns(): Promise<void> {
-    correLooking ??= (async () => {
+    if (correLooking !== null)
+      return (correNext ??= correLooking.then(() => {
+        correNext = null;
+        return lookAtTurns();
+      }));
+    correLooking = (async () => {
       const reads = await Promise.all(
         corre.asked().map(async (ask) => {
           const threadId = ask.hilo;

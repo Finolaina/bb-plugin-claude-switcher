@@ -26978,6 +26978,31 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       });
     });
 
+    it("a refresh that comes while the turns are being read looks at the ones of then, and waits for that; the ones after it share it", async () => {
+      let hold: Promise<void> | null = null;
+      let go = () => {};
+      const beforeEvents = async (threadId: string) => {
+        if (threadId === "thr-a") await hold;
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("work"), "thr-b": onAccount("work", "thr-b") }, beforeEvents }));
+      hold = new Promise<void>((r) => (go = r));
+      const first = byHand(t);
+      await settled();
+      await t.active("thr-b");
+      let done = 0;
+      const others = [byHand(t), byHand(t), byHand(t)].map((look) => look.then(() => (done += 1)));
+      await settled();
+      expect(done).toBe(0);
+      go();
+      await Promise.all([first, ...others]);
+      expect((await t.health()).corre.tabla).toEqual([visto("thr-a", "work"), visto("thr-b", "work")]);
+      const looks = t.h.harness.sdk
+        .callsTo("threads.events.list")
+        .map(([a]) => a as { threadId: string; types?: string[] })
+        .filter((a) => a.threadId === "thr-b" && a.types?.includes("turn/started") === true);
+      expect(looks).toHaveLength(1);
+    });
+
     it("a turn whose seat is still being counted is not told as not counted", async () => {
       let hold: Promise<void> | null = null;
       let go = () => {};
