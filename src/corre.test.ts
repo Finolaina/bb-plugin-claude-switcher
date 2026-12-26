@@ -652,6 +652,25 @@ describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
     expect(w.table()).toEqual(["b t1 spare visto"]);
   });
 
+  it("the failure of another turn than the one known does not end it; one that names none, or with none known, does", async () => {
+    const w = world({ a: [...onSpare, completed(4, "t1"), started(5, "t2")] });
+    w.begins("a");
+    await w.pass();
+    expect(w.corre.ends("a", "t1")).toBe(false);
+    expect(w.table()).toEqual(["a t2 spare visto"]);
+    expect(w.corre.ends("a", "t2")).toBe(true);
+    expect(w.table()).toEqual([]);
+    w.begins("a");
+    expect(w.corre.ends("a", "t1")).toBe(true);
+    expect(w.table()).toEqual([]);
+    w.logs.a = onAccount("a", "spare").map((r) => ({ ...r, seq: r.seq + 10, ...(r.type === "turn/started" ? { scope: { kind: "turn", turnId: "t3" } } : {}) }));
+    w.begins("a");
+    await w.pass();
+    expect(w.table()).toEqual(["a t3 spare visto"]);
+    expect(w.corre.ends("a", null)).toBe(true);
+    expect(w.table()).toEqual([]);
+  });
+
   it("a read crossed by an announcement of its thread says nothing", async () => {
     const w = world({ a: onSpare, b: onAccount("b", "spare") });
     w.begins("a");

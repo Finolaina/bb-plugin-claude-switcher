@@ -327,10 +327,13 @@ export class Corre {
     this.rows.get(hilo)!.porAvisar = porAvisar;
   }
 
-  /** The thread's turn ended. */
-  ends(hilo: string): void {
+  /** The thread's turn ended: `turno`, when told. False: that one is not the turn known, which goes on (Codex R2-013). */
+  ends(hilo: string, turno: string | null = null): boolean {
+    const known = this.rows.get(hilo)?.turno ?? null;
+    if (turno !== null && known !== null && turno !== known) return false;
     this.rows.delete(hilo);
     this.ended.delete(hilo);
+    return true;
   }
 
   /** The thread went: no turn of it follows. */

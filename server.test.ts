@@ -27277,6 +27277,20 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect((await t.health()).corre).toEqual({ tabla: [then(visto("thr-a", "work"))], diferencias: [] });
     });
 
+    it.each([
+      ["another turn, told late", "t0", true],
+      ["the turn known", "t1", false],
+      ["none", null, false],
+    ])("the failure of %s: its row goes only with its own, and the seat as before", async (_what, turnId, stays) => {
+      const t = await start(USES, atWork({ settings: { balance: "rules" }, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("work") } }));
+      await byHand(t);
+      await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thr-a", turnId, errorInfo: null, rateLimits: null }));
+      await settled();
+      await byHand(t);
+      expect((await t.health()).corre.tabla).toEqual(stays ? [visto("thr-a", "work")] : []);
+      expect((await t.seatsOf()).work).toMatchObject({ running: 0 });
+    });
+
     it("goes with its thread, and another provider's turn is not in it", async () => {
       const t = await start(USES, atWork({ threadEvents: { "thr-a": onAccount("spare") } }));
       await t.active("thr-a");

@@ -9199,8 +9199,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     underWayAtLoad.delete(event.threadId);
     forgetStart(event.threadId);
     turnsUnderWay.delete(event.threadId);
-    corre.ends(event.threadId);
-    hiddenUnread.delete(event.threadId);
+    if (corre.ends(event.threadId, event.turnId)) hiddenUnread.delete(event.threadId);
     releaseSeat(event.threadId, "its turn failed");
     noteTurnEnd(event.threadId);
     if (!current.autoSwitch) return;
