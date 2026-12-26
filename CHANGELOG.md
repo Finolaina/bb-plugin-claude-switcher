@@ -13,13 +13,14 @@ project uses [Semantic Versioning](https://semver.org/).
 - Con `balance = on`, un hilo activo deja una cuenta a la que no le sobra cuota
   y va a la Ultra con sobrante que antes se reinicia, si es en menos de 72 h.
   Antes se quedaba mientras no parara una hora. En el simulador se pierde un
-  6-16 % menos de cuota sin que suban los turnos cortados.
+  6-16 % menos de cuota y los turnos cortados no suben.
 
 ### Arreglado
 
 - Con `balance = on`, un turno que el cálculo no colocó y que sigue en un
   proceso abierto antes de encenderlo se cuenta en la cuenta donde bb dice que
-  arrancó ese proceso, no en la del proyecto. Se comprueba en cada refresco.
+  arrancó ese proceso, no en la del proyecto. Se comprueba en cada refresco,
+  también en el que se pide a mano. Si el turno está parado, sigue parado.
 
 ## [0.3.3] - 2026-12-26
 

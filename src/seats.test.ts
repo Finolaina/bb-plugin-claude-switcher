@@ -349,6 +349,22 @@ describe("Seats: a thread that stands still (Aitor 2026-12-25, «que lo puedan s
     expect(s.free("a")).toBe(0);
     expect(s.snapshot(["a"])["a"]!.parked).toBeUndefined();
   });
+  it("goes to the account its turn is found on as it is: parked or not, as old, the same turn", () => {
+    const seats = new Seats(() => 2);
+    seats.confirm("a", "x", 1);
+    const turn = seats.turnOf("a");
+    expect(seats.move("a", "y")).toBe("x");
+    expect(seats.seatOf("a")).toEqual({ account: "y", state: "running" });
+    expect(seats.oldTurns(11, 10).map((t) => t.threadId)).toEqual(["a"]);
+    expect(seats.turnOf("a")).toBe(turn);
+    seats.park("a");
+    expect(seats.move("a", "x")).toBe("y");
+    expect(seats.seatOf("a")).toEqual({ account: "x", state: "parked" });
+    expect(seats.free("x")).toBe(2);
+    expect(seats.move("a", "x")).toBeNull();
+    expect(seats.move("b", "x")).toBeNull();
+  });
+
   it("parks only a running turn, and a parked one that ends is gone", () => {
     const s = seats();
     s.reserve("t1", "a", T0);
