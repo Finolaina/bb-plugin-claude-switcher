@@ -33,6 +33,7 @@ import {
 import type { AccountsIo } from "./src/accounts.js";
 import { TOKEN_URL, type CredentialIo } from "./src/credentials.js";
 import type { LoginIo, LoginProcess } from "./src/login.js";
+import { listLog, type LogQuery, type LogRow } from "./src/bb-log-fixture.js";
 import type { SessionsIo } from "./src/sessions.js";
 import {
   usageFetchMethod,
@@ -254,12 +255,7 @@ function fakeLoginIo(
 }
 
 /** A row of bb's raw thread log; `data` as bb stores it. */
-interface LoggedEvent {
-  seq: number;
-  type: string;
-  data: Record<string, unknown>;
-  [field: string]: unknown;
-}
+type LoggedEvent = LogRow;
 
 /** attemptNumber of each failed request seen, so the fake retry can stamp bb's `attempt`. */
 const attemptOf = new Map<string, number>();
@@ -537,30 +533,14 @@ async function host(
             );
         },
         events: {
-          // Like bb: only the asked types, oldest first unless desc, then the limit.
-          list: async (args: {
-            threadId: string;
-            types?: readonly string[];
-            order?: "asc" | "desc";
-            limit?: string;
-            afterSeq?: string;
-          }) => {
+          // As bb 0.51 answers (see listLog).
+          list: async ({ threadId, ...args }: { threadId: string } & LogQuery) => {
             if (options.threadEventsError !== undefined)
               throw new Error(options.threadEventsError);
-            // As bb 0.51 answers (asked to the real one, 26-dic).
-            if (Number(args.limit ?? 0) > 100) throw new Error("Thread event limit cannot exceed 100");
-            await options.beforeEvents?.(args.threadId);
-            const rows = (options.threadEvents?.[args.threadId] ?? [])
-              .filter(
-                (row) => args.types === undefined || args.types.includes(row.type),
-              )
-              .filter(
-                (row) => args.afterSeq === undefined || row.seq > Number(args.afterSeq),
-              )
-              .sort((a, b) => (args.order === "desc" ? b.seq - a.seq : a.seq - b.seq));
-            return args.limit === undefined
-              ? rows
-              : rows.slice(0, Number(args.limit));
+            // Refused before anything is read.
+            listLog([], args);
+            await options.beforeEvents?.(threadId);
+            return listLog(options.threadEvents?.[threadId] ?? [], args);
           },
         },
         retry: async (args: (typeof retries)[number]) => {
