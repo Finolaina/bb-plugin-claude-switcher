@@ -104,7 +104,8 @@ export interface HealthReport {
    * Where each turn under way runs by bb's log (src/corre.ts), and the ones
    * counted today on another account. Only looked at: it decides nothing.
    * `cuenta` is a guess while «sin comprobar». Null till the turns under way
-   * are listed after a load; absent when not given.
+   * are listed and counted after a load, or when this part failed (the log
+   * says why); absent when not given.
    */
   corre?: { tabla: (Omit<Turno, "desde"> & { desde: string })[]; diferencias: Diferencia[] } | null;
   cuentas: Array<{
@@ -286,8 +287,8 @@ export function healthReport(input: {
   rechazos?: ReadonlyArray<{ account: string; http: number | null; until: number }>;
   /** See HealthReport.red; times in ms. */
   red?: ReadonlyArray<{ host: string; hostName: string; since: number; until: number; why: string }>;
-  /** See HealthReport.corre. */
-  corre?: { tabla: Turno[]; diferencias: Diferencia[] } | null;
+  /** See HealthReport.corre and correReport. */
+  corre?: HealthReport["corre"];
   accounts: HealthAccount[];
   /** The preferred model and the weekly it spends per point of its own window (reserveShare): adds huecoOpus and fablePerdida. */
   reserve?: { model: string; share: number };
@@ -330,17 +331,7 @@ export function healthReport(input: {
       hasta: isoInZone(r.until),
       motivo: r.why,
     })),
-    ...(input.corre === undefined
-      ? {}
-      : {
-          corre:
-            input.corre === null
-              ? null
-              : {
-                  tabla: input.corre.tabla.map((t) => ({ ...t, desde: isoInZone(t.desde) })),
-                  diferencias: input.corre.diferencias,
-                },
-        }),
+    ...(input.corre === undefined ? {} : { corre: input.corre }),
     cuentas: input.accounts.map((a) => {
       const u = a.usage;
       const whole = u !== null && u.unknown !== true;
@@ -486,8 +477,15 @@ export function healthText(report: HealthReport): string {
   ].join("\n");
 }
 
+/** HealthReport.corre with its times told; apart, so that its failure is only its own. */
+export function correReport(
+  corre: { tabla: Turno[]; diferencias: Diferencia[] } | null,
+): Exclude<HealthReport["corre"], undefined> {
+  if (corre === null) return null;
+  return { ...corre, tabla: corre.tabla.map((t) => ({ ...t, desde: isoInZone(t.desde) })) };
+}
 function correText(corre: NonNullable<HealthReport["corre"]> | null): string {
-  if (corre === null) return "los turnos en marcha no se han leído todavía";
+  if (corre === null) return "sin datos (los turnos en marcha aún no se han contado, o falló: mira el registro)";
   const n = (estado: Turno["estado"]) => corre.tabla.filter((t) => t.estado === estado).length;
   return `${n("visto")} vistos, ${n("sin comprobar")} sin comprobar, ${n("sin plaza")} sin plaza, ${corre.diferencias.length} distintos`;
 }

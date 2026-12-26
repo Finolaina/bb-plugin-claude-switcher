@@ -4,6 +4,7 @@ import { planOf } from "./accounts.js";
 import {
   healthReport,
   healthText,
+  correReport,
   isoInZone,
   type HealthAccount,
 } from "./health.js";
@@ -649,7 +650,7 @@ describe("health: where each turn runs by bb's log (corre)", () => {
       ],
       diferencias: [{ hilo: "b", turno: "t1", hoy: "team1", nueva: "aitor" }],
     };
-    const report = healthReport({ ...base, corre });
+    const report = healthReport({ ...base, corre: correReport(corre) });
     expect(report.corre?.tabla[0]).toEqual({
       hilo: "a",
       turno: "t1",
@@ -659,14 +660,14 @@ describe("health: where each turn runs by bb's log (corre)", () => {
     });
     expect(report.corre?.tabla).toHaveLength(5);
     expect(report.corre?.diferencias).toEqual(corre.diferencias);
-    expect(line(corre)).toEqual([
+    expect(line(correReport(corre))).toEqual([
       "recuento nuevo (solo mira): 2 vistos, 1 sin comprobar, 1 sin plaza, 1 distintos",
     ]);
   });
 
   it("with the turns under way not listed yet it says so, never none; not given, it is not there", () => {
     expect(healthReport({ ...base, corre: null }).corre).toBeNull();
-    expect(line(null)).toEqual(["recuento nuevo (solo mira): los turnos en marcha no se han leído todavía"]);
+    expect(line(null)).toEqual(["recuento nuevo (solo mira): sin datos (los turnos en marcha aún no se han contado, o falló: mira el registro)"]);
     expect(healthReport(base)).not.toHaveProperty("corre");
     expect(line(undefined)).toEqual([]);
   });

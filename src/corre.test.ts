@@ -230,6 +230,9 @@ describe("readTurn: where a turn's process started, by bb's log", () => {
     ["no turn id", (row) => [{ ...row, scope: { kind: "thread" } }]],
     ["no seq", (row) => [{ ...row, seq: undefined }]],
     ["no time", (row) => [{ ...row, createdAt: "2026-12-26" }]],
+    ["a time no date tells", (row) => [{ ...row, createdAt: 1e20 }]],
+    ["a time no local date tells", (row) => [{ ...row, createdAt: 8.64e15 }]],
+    ["a time before 1970", (row) => [{ ...row, createdAt: -1 }]],
     ["another type", (row) => [{ ...row, type: "turn/resumed" }]],
     [
       "no conversation",

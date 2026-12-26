@@ -66,6 +66,7 @@ import {
   type HistorialDb,
 } from "./src/historial.js";
 import {
+  correReport,
   healthReport,
   healthText,
   isoInZone,
@@ -2005,6 +2006,19 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         ),
     };
   }
+  const correFailed = (error: unknown) =>
+    warnOnce(
+      `the turns under way were not compared with bb's log: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  /** correNow as `health` tells it: null too when it fails, which leaves the rest as it was (Codex R2-007). */
+  function correTold(): ReturnType<typeof correReport> {
+    try {
+      return correReport(correNow());
+    } catch (error) {
+      correFailed(error);
+      return null;
+    }
+  }
   /** The look at the turns under way, and the one asked for since it began (see askBannersAgain). */
   let correLooking: Promise<void> | null = null;
   let correNext: Promise<void> | null = null;
@@ -2047,11 +2061,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           `thread ${hilo}, turn ${turno}: ${hoy === null ? "not counted" : `counted on ${hoy}`}, but by bb's log it ${nueva === null ? "ended" : `runs on ${nueva}`}`,
         );
     })()
-      .catch((error: unknown) =>
-        bb.log.warn(
-          `the turns under way were not compared with bb's log: ${error instanceof Error ? error.message : String(error)}`,
-        ),
-      )
+      .catch(correFailed)
       .finally(() => {
         correLooking = null;
       });
@@ -10158,7 +10168,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         .filter(([name]) => refusing(name))
         .map(([account, at]) => ({ account, http: refusedHttp.get(account) ?? null, until: at + REFUSAL_MS })),
       red: networkRuns(now),
-      corre: correNow(),
+      corre: correTold(),
       // huecoOpus and fablePerdida per Max or Ultra account (0.2.48).
       ...(current.preferredModel === ""
         ? {}

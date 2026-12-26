@@ -37,7 +37,8 @@ export type AccountOf = (
 const row = {
   threadId: z.string(),
   seq: z.int().nonnegative(),
-  createdAt: z.number(),
+  // One a local date can tell (Codex R2-007).
+  createdAt: z.number().min(0).max(8.64e15 - 24 * 3_600_000),
 };
 const scope = z.object({
   kind: z.literal("turn"),

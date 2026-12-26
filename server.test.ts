@@ -33,6 +33,7 @@ import {
 import type { AccountsIo } from "./src/accounts.js";
 import { TOKEN_URL, type CredentialIo } from "./src/credentials.js";
 import type { LoginIo, LoginProcess } from "./src/login.js";
+import { Corre } from "./src/corre.js";
 import { listLog, logRows, type LogQuery, type LogRow } from "./src/bb-log-fixture.js";
 import { isoInZone } from "./src/health.js";
 import type { SessionsIo } from "./src/sessions.js";
@@ -26922,7 +26923,7 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       };
       const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("spare") }, beforeThreadsList }));
       expect((await t.health()).corre).toBeNull();
-      expect(await line(t)).toEqual(["recuento nuevo (solo mira): los turnos en marcha no se han leído todavía"]);
+      expect(await line(t)).toEqual(["recuento nuevo (solo mira): sin datos (los turnos en marcha aún no se han contado, o falló: mira el registro)"]);
       await vi.waitFor(async () => {
         down = false;
         await byHand(t);
@@ -27042,6 +27043,33 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
         tabla: [],
         diferencias: [{ hilo: "thr-a", turno: "t1", hoy: "work", nueva: null }],
       });
+    });
+
+    it("a time no date tells is not taken in, and `health` answers", async () => {
+      const [identity, environment, turn] = onAccount("spare") as [LoggedEvent, LoggedEvent, LoggedEvent];
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": [identity, environment, { ...turn, createdAt: 1e20 }] } }));
+      await byHand(t);
+      expect((await t.health()).corre.tabla).toMatchObject([{ hilo: "thr-a", estado: "sin comprobar" }]);
+      expect(await line(t)).toHaveLength(1);
+    });
+
+    it.each(["table", "differences"] as const)("a failure of this part (%s) leaves the rest of `health` and the refresh as they were, and is said once", async (what) => {
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": active }, threadEvents: { "thr-a": onAccount("spare") } }));
+      await pass(t);
+      const before = await t.health();
+      const broken = vi.spyOn(Corre.prototype, what).mockImplementation(() => {
+        throw new Error("broken");
+      });
+      try {
+        expect((await byHand(t)).exitCode).toBe(0);
+        await pass(t);
+        expect(await t.health()).toEqual({ ...before, corre: null });
+        expect(await line(t)).toEqual(["recuento nuevo (solo mira): sin datos (los turnos en marcha aún no se han contado, o falló: mira el registro)"]);
+        expect(t.h.harness.logEntries.filter((e) => e.message.includes("broken"))).toHaveLength(1);
+      } finally {
+        broken.mockRestore();
+      }
+      expect(await t.health()).toEqual(before);
     });
 
     it("a hidden turn is told too, by the rules compared with where it started", async () => {
