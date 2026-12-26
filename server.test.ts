@@ -26618,6 +26618,53 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(seatedOn(t)).toBe("spare");
   });
 
+  it("... also one bb asked about before it said its turn began («Send now», R3-001)", async () => {
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")) }));
+    expect(await t.envOf("thr-a")).toEqual(dir("work"));
+    await t.active("thr-a");
+    expect(seatedOn(t)).toBe("work");
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+    const kept = (await kvOf(t, "thread-accounts")) as { threads: Record<string, { account: string }> };
+    expect(kept.threads["thr-a"]?.account).toBe("spare");
+  });
+
+  it("... an answer to bb still being read as it is put right does not undo it: its limit is of where it runs (R3-002, O1)", async () => {
+    let hang = false;
+    let go = () => {};
+    const beforeEnvRead = async () => {
+      if (hang) await new Promise<void>((r) => (go = r));
+    };
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")), beforeEnvRead }));
+    await t.active("thr-a");
+    hang = true;
+    const asked = t.envOf("thr-a");
+    await settled();
+    hang = false;
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+    go();
+    await asked;
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thr-a" }));
+    await settled();
+    const met = t.h.harness.logEntries.map((l) => /^thread thr-a: its turn met a usage limit on (\w+)/.exec(l.message)?.[1]);
+    expect(met.filter((x) => x !== undefined)).toEqual(["spare"]);
+  });
+
+  it("... and stays right over a reload, whatever was stored before (R3-003)", async () => {
+    const threads = { "thr-a": { status: "active" } as Partial<ThreadResponse> };
+    const log = { threads, threadEvents: startedWith(ownNote("spare")) };
+    const unread = await start(USES, atWork({ ...log, kvReadError: "disk" }));
+    await pass(unread);
+    expect(seatedOn(unread)).toBe("spare");
+    expect(await kvOf(unread, "running-seats")).toEqual({ "thr-a": "uuid-spare" });
+    dispose();
+    const t = await start(USES, atWork({ ...log, kvPreset: { ...placedBy("on", "spare"), "running-seats": { "thr-a": "uuid-work" } } }));
+    await pass(t);
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+    expect((await t.seatsOf()).work).toMatchObject({ running: 0 });
+  });
+
   it("... nor is one a dispatch placed asked about", async () => {
     const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("work")) }));
     await t.send("thr-a");
