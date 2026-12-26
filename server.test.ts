@@ -27225,14 +27225,17 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
     });
 
-    it("with the calculation on, a hidden turn that took no seat is told as not counted, whatever was noted of it by the rules", async () => {
+    it.each([
+      ["where it started noted", { "thr-a": "work" }],
+      ["nothing noted", {}],
+    ])("with the calculation on, a hidden turn that took no seat is told as not counted, by the rules %s", async (_what, noted) => {
       // Its project's account read slowly after a load, and then whether it goes on not answered: it is left uncounted.
       let clock = NOW;
       const t = await start(
         USES,
         atWork({
           clock: () => clock,
-          kvPreset: { "hidden-turns": { "thr-a": "work" } },
+          kvPreset: { "hidden-turns": noted },
           threads: { "thr-a": { ...active, visibility: "hidden" } },
           threadEvents: { "thr-a": onAccount("work") },
           beforeEnvRead: async () => {
