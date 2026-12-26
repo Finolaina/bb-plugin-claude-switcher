@@ -6,6 +6,8 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-26
+
 ### Añadido
 
 - `health` dice en qué cuenta corre cada turno según el registro de bb (campo
