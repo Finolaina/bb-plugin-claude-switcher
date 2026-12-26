@@ -27089,6 +27089,40 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect(told.corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
     });
 
+    it("while the seats are counted again after a load that could not list the threads, nothing is told as not counted", async () => {
+      let down = true;
+      let hold: Promise<void> | null = null;
+      let go = () => {};
+      const t = await start(
+        USES,
+        atWork({
+          ...RULES,
+          threads: { "thr-a": active },
+          threadEvents: { "thr-a": onAccount("work") },
+          beforeThreadsList: async () => {
+            if (down) throw new Error("bb is down");
+          },
+          beforeEnvRead: async () => {
+            await hold;
+          },
+        }),
+      );
+      const counted = () => t.h.harness.logEntries.filter((e) => e.message.startsWith("seats counted after loading")).length;
+      await vi.waitFor(() => expect(counted()).toBe(1), { timeout: 20_000 });
+      down = false;
+      hold = new Promise<void>((r) => (go = r));
+      const looking = byHand(t);
+      await settled();
+      expect(counted()).toBe(1);
+      expect((await t.health()).corre).toBeNull();
+      go();
+      await looking;
+      await vi.waitFor(() => expect(counted()).toBe(2));
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+      expect(said(t)).toEqual([]);
+    }, 30_000);
+
     it("a hidden turn is told too, by the rules compared with where it started", async () => {
       const hidden: Partial<ThreadResponse> = { visibility: "hidden" };
       const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": hidden }, threadEvents: { "thr-a": onAccount("work") } }));

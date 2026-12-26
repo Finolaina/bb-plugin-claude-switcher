@@ -1976,10 +1976,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   const corre = new Corre();
   /**
    * The table, and the turns counted today on another account. Null till
-   * the turns under way were listed and their seats counted after a load.
+   * the turns under way were listed and their seats counted after a load,
+   * and while they are counted again.
    */
   function correNow(): { tabla: Turno[]; diferencias: Diferencia[] } | null {
-    if (!underWayListed || !seatsReady) return null;
+    if (!underWayListed || !seatsReady || seatsCounting) return null;
     const tabla = corre.table(
       deps.now(),
       (projectId) => {
