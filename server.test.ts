@@ -26457,6 +26457,70 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(await goes("thr-d")).toEqual(dir("spare"));
   });
 
+  /** bb's log of a process started with `reason`, its turn under way. */
+  const startedWith = (reason: string | null, last = "turn/started"): Record<string, LoggedEvent[]> => ({
+    "thr-a": [
+      { seq: 1, type: "thread/identity", data: {} },
+      { seq: 2, type: "provider.env-resolved", data: { entries: reason === null ? [] : [{ name: ENV_VAR, reason }] } },
+      { seq: 3, type: "turn/started", data: {} },
+      { seq: 4, type: "turn/completed", data: {} },
+      // Asked again in the middle of a turn: the process is the same one.
+      { seq: 5, type: "provider.env-resolved", data: { entries: [{ name: ENV_VAR, reason: ownNote("work") }] } },
+      { seq: 6, type: last, data: {} },
+    ],
+  });
+  /** The periodic refresh, once. */
+  const pass = async (t: Started) => {
+    const run = t.h.harness.behavior.runService("usage-refresh");
+    for (let i = 0; i < 5; i += 1) await settled();
+    run.controller.abort();
+    await run.done;
+  };
+  const seatedOn = (t: Started) => {
+    const line = (l: { message: string }) => /^thread thr-a: running on ([^; ]+)/.exec(l.message)?.[1];
+    return t.h.harness.logEntries.map(line).filter((x) => x !== undefined).at(-1);
+  };
+
+  it("a turn no dispatch placed, in a process of before, is counted where bb says that process started (26-dic 11:26)", async () => {
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")) }));
+    await t.active("thr-a");
+    expect(seatedOn(t)).toBe("work");
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+    expect(((await kvOf(t, "thread-accounts")) as { threads: Record<string, { account: string }> }).threads["thr-a"]?.account).toBe("spare");
+  });
+
+  it("... also started by the calculation, or with no variable: on the default account", async () => {
+    const t = await start(USES, atWork({ threadEvents: startedWith("Claude Switcher: cuenta spare para este hilo") }));
+    await t.active("thr-a");
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+    dispose();
+    const bare = await start(USES, atWork({ threadEvents: startedWith(null) }));
+    await bare.active("thr-a");
+    await pass(bare);
+    expect(seatedOn(bare)).toBe("main");
+  });
+
+  it("... and left where it is when bb's log does not tell: another variable, its turn not started yet, no process seen", async () => {
+    for (const threadEvents of [startedWith("a mano"), startedWith(ownNote("spare"), "turn/completed"), {}]) {
+      const t = await start(USES, atWork({ threadEvents }));
+      await t.active("thr-a");
+      await pass(t);
+      expect(seatedOn(t)).toBe("work");
+      dispose();
+    }
+  });
+
+  it("... nor is one a dispatch placed asked about", async () => {
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("work")) }));
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    await t.active("thr-a");
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+  });
+
   it("an account really called `default`, missed by one read and seen by the next, is pinned, not let go of", async () => {
     let missed = 0;
     const t = await start(

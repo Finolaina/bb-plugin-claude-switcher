@@ -71,10 +71,15 @@ con el peso «mitad» (×0,7 a ×1,5) y cinco con el «normal» (×0,6 a ×1), d
 |  | **solo a una Ultra, en menos de 72 h** | **1.355** | **270** | **2.016** | **1.398** |
 |  | solo a una Ultra, en menos de 96 h | 1.353 | 340 | 2.249 | 1.276 |
 
-- Con la Team incluida suben los cortes con el peso normal: su sesión de 5 h no aguanta hilos que ya venían en marcha.
-  Las Team se gastan con los hilos nuevos y con los que llevan una hora parados.
-- 72 h es el único plazo de los probados que mejora las dos cosas con claridad en los dos pesos. Entre 48 y 96 h las
-  diferencias son del tamaño del ruido.
+- Lo firme es la cuota perdida: un 6 % menos con el peso «mitad» y un 16 % menos con el «normal», y baja en todas las
+  variantes de la tabla.
+- Los cortes no se cuentan como mejora. Entre variantes casi iguales van de 174 a 255 con «mitad» y de 270 a 364 con
+  «normal»; frente a 251 y 335 de antes, lo que se puede decir es que no suben.
+- Con la Team incluida se pierde algo menos, con más cortes en el peso «normal» y el doble de traslados. Por eso se deja
+  fuera la cuenta con sesión de 5 h; a ella siguen llegando los hilos nuevos, los fríos y los que salen por otro motivo.
+- 72 h es una elección, no un óptimo: 48 h también mejora la cuota en los dos pesos, y con 96 h el resultado es parecido.
+- Un descanso más largo tras moverse (3, 6 y 12 h en vez de 1 h) quita entre un 4 y un 11 % de los traslados y no mejora ni la
+  cuota ni los cortes: no se añadió.
 - El precio: un 41-48 % más de traslados con la caché caliente, que vuelven a leer la conversación entera en la cuenta
   que iba a perder la cuota.
 - Los proyectos fijados a mano no están en la simulación: ganan al cálculo.

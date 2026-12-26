@@ -110,7 +110,10 @@ export type Tier = "spare" | "tight" | "risky";
 
 export interface Score {
   account: string;
-  team: boolean;
+  /** It has a 5-hour session, as every Team seat. */
+  session: boolean;
+  /** Not read: its tier and its hours are made up. */
+  unread: boolean;
   tier: Tier;
   /** Threads it takes to spend the account whole by its reset. */
   needed: number;
@@ -156,7 +159,7 @@ export function rankAccounts(
   const scores: Score[] = [];
   for (const { usage, threads, free, sessionPace, unknown } of accounts) {
     if (unknown === true && free > 0) {
-      scores.push({ account: usage.name, team: usage.team === true, tier: "risky", needed: 0, threads, hours: WEEK_H, kept: 0, cutting: false });
+      scores.push({ account: usage.name, session: true, unread: true, tier: "risky", needed: 0, threads, hours: WEEK_H, kept: 0, cutting: false });
       continue;
     }
     if (free <= 0 || !isUsable(usage) || !canRunModel(usage, model)) continue;
@@ -185,7 +188,8 @@ export function rankAccounts(
       mayCut(usage, own?.usedPercent ?? 0, threads, rate, sessionPace ?? 0, needed, now, horizonH, t);
     scores.push({
       account: usage.name,
-      team: usage.team === true,
+      session: usage.team === true || usage.session.absent !== true,
+      unread: false,
       tier: cuts(t.sessionHorizonH)
         ? "risky"
         : needed >= threads + 1
@@ -289,9 +293,9 @@ export interface BalanceDecision {
  * Where a thread's turn runs. With its cache warm it stays, for moving reads
  * its whole context again, unless its account cannot take the turn or may cut
  * it, or another has quota it is about to lose: there that reading is free.
- * Nor does it stay on an account with nothing to spare while an Ultra with
- * quota to spare resets sooner. Never for a Team seat: its 5-hour session
- * would cut more turns than the move saves (SIMULADOR.md, 26 December).
+ * Nor does it stay on an account with nothing to spare while another with
+ * quota to spare resets sooner. Never for one with a 5-hour session, as a Team
+ * seat: with those in, the simulator cuts more turns (SIMULADOR.md, 26 December).
  */
 export function placeThread(
   accounts: readonly BalanceAccount[],
@@ -313,9 +317,9 @@ export function placeThread(
   if (place.movedAt !== null && now - place.movedAt < t.restMs) return stay;
   if (place.lastTurnAt === null || now - place.lastTurnAt >= t.cacheMs)
     return { account: best.account, why: "best", scores };
-  if (here.tier !== "spare") {
+  if (here.tier !== "spare" && !here.unread) {
     const sooner = scores.find(
-      (s) => s.tier === "spare" && !s.team && s.hours < here.hours && s.hours * HOUR <= t.soonerMs,
+      (s) => s.tier === "spare" && !s.session && s.hours < here.hours && s.hours * HOUR < t.soonerMs,
     );
     if (sooner !== undefined) return { account: sooner.account, why: "sooner", scores };
   }

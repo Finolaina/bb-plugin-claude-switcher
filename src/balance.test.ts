@@ -228,13 +228,22 @@ describe("whether a thread changes of account", () => {
     });
     it("not for one that resets in more than three days, nor later than its own", () => {
       expect(placeThread([far, ultra("near", 4, 73)], here(), opus).account).toBe("home");
-      expect(placeThread([far, ultra("near", 4, 72)], here(), opus).account).toBe("near");
+      expect(placeThread([far, ultra("near", 4, 72)], here(), opus).account).toBe("home");
+      expect(placeThread([far, ultra("near", 4, 71.9)], here(), opus).account).toBe("near");
       const close = ultra("home", 90, 30, { threads: 6 });
       expect(placeThread([close, near], here(), opus).account).toBe("home");
     });
     it("not for one that its own threads will spend, nor full of turns", () => {
       expect(placeThread([far, ultra("near", 4, 32, { threads: 14 })], here(), opus).account).toBe("home");
       expect(placeThread([far, ultra("near", 4, 32, { free: 0 })], here(), opus).account).toBe("home");
+    });
+    it("nor for one with a 5-hour session, its plan not known: it may be a Team seat", () => {
+      const other = team("seat", 1, 20);
+      const { team: _, ...usage } = other.usage;
+      expect(placeThread([far, { ...other, usage }], here(), opus).account).toBe("home");
+    });
+    it("nor off an account not read: nothing says it has none to spare", () => {
+      expect(placeThread([{ ...far, unknown: true }, near], here(), opus)).toMatchObject({ account: "home", why: "stay" });
     });
     it("stays with quota to spare at home, while it rests, or put there by hand", () => {
       expect(placeThread([ultra("home", 10, 144), near], here(), opus).account).toBe("home");

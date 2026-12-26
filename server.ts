@@ -1190,7 +1190,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           if (account !== undefined && !given.has(id)) given.set(id, { account, projectId, at: deps.now(), asked: true });
           unseated.set(id, projectId);
         }
-        void countUnseated();
+        void countUnseated().then(seatStarted);
       }
     }
     // By the rules no thread has an account of its own: what is kept would be old when it is wanted.
@@ -1875,6 +1875,56 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           return;
         }
         if (seat !== null) confirmSeat(threadId, seatKey(seat));
+      }),
+    );
+  }
+  /**
+   * The account the process of the thread's turn started on, by bb's log:
+   * bb notes the environment it starts each one with. The last one noted
+   * right after an identity: asked again in the middle of a turn, the process
+   * is the same. Undefined when the log does not tell, or no turn runs yet.
+   */
+  async function processAccount(threadId: string): Promise<string | undefined> {
+    const rows = await bb.sdk.threads.events.list({
+      threadId,
+      types: ["provider.env-resolved", "thread/identity", "turn/started", "turn/completed"],
+      order: "desc",
+      limit: "200",
+    });
+    // A turn asked for and not started yet: its process may be a new one, not noted.
+    if (rows.find((r) => r.type === "turn/started" || r.type === "turn/completed")?.type !== "turn/started") return undefined;
+    const started = rows.filter((r) => r.type === "provider.env-resolved" || r.type === "thread/identity");
+    const row = started.find((r, i) => r.type === "provider.env-resolved" && started[i + 1]?.type === "thread/identity");
+    if (row?.type !== "provider.env-resolved") return undefined;
+    const own = row.data.entries.find((e) => e.name === ENV_VAR);
+    if (own === undefined) return current.defaultAccountName;
+    const reason = own.reason ?? null;
+    const name = accountFromNote(reason) ?? /^Claude Switcher: cuenta (.+) para este hilo$/.exec(reason ?? "")?.[1];
+    return accounts.some((a) => a.name === name) ? name : undefined;
+  }
+  /**
+   * With the calculation on, a turn it never placed, in a process of before
+   * it came on, was counted on its project's account, wherever that process
+   * runs (26-dic 11:26): from now on it is where bb says it started.
+   */
+  async function seatStarted(): Promise<void> {
+    if (!balancing()) return;
+    await Promise.all(
+      [...turnsUnderWay].map(async ([threadId, projectId]) => {
+        const unplaced = () => balancing() && turnsUnderWay.has(threadId) && !given.has(threadId) && !placedThreads.has(threadId);
+        // One with no seat (standing still, or not counted yet) is looked at once it has it.
+        if (!unplaced() || seats.seatOf(threadId) === null) return;
+        const read = await within(
+          processAccount(threadId),
+          DISPATCH_LIMIT_MS,
+          `thread ${threadId}: where its process started was not read`,
+        );
+        const name = typeof read === "object" ? read.value : undefined;
+        const held = seats.seatOf(threadId)?.account;
+        if (name === undefined || held === undefined || !unplaced()) return;
+        placedThreads.set(threadId, { account: name, projectId, lastTurnAt: null, movedAt: null });
+        void storePlaced();
+        if (held !== seatKey(name)) confirmSeat(threadId, seatKey(name));
       }),
     );
   }
@@ -7151,7 +7201,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     if (why === "stay") return "es la elegida a mano para el proyecto";
     if (why === "best") return "su caché ya estaba fría";
     if (why === "expiring") return `${to} va a perder cuota en su reinicio`;
-    if (why === "sooner") return `${from} no va a perder cuota, y ${to} sí y se reinicia antes`;
+    if (why === "sooner") return `${to} va a perder cuota y se reinicia antes que ${from}`;
     if (why === "risk") return `${from} iba a cortar el turno (sesión o semana a punto de agotarse)`;
     if (loggedOut(from)) return `${from} no tiene sesión iniciada`;
     const lost = sessionLostOn(from, projectId);
@@ -9616,6 +9666,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         }
         try {
           await countUnseated();
+          await seatStarted();
         } catch (error) {
           bb.log.warn(
             `the turns not counted as they started were not counted: ${error instanceof Error ? error.message : String(error)}`,
