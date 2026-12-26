@@ -27145,6 +27145,8 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       );
       const counted = () => t.h.harness.logEntries.filter((e) => e.message.startsWith("seats counted after loading")).length;
       await vi.waitFor(() => expect(counted()).toBe(1), { timeout: 20_000 });
+      // Not listed, though the count is over.
+      expect((await t.health()).corre).toBeNull();
       down = false;
       hold = new Promise<void>((r) => (go = r));
       const looking = byHand(t);
