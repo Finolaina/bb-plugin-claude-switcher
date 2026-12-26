@@ -27006,6 +27006,30 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
     });
 
+    it("with the calculation on, a hidden turn that took no seat is told as not counted, whatever was noted of it by the rules", async () => {
+      // Its project's account read slowly after a load, and then whether it goes on not answered: it is left uncounted.
+      let clock = NOW;
+      const t = await start(
+        USES,
+        atWork({
+          clock: () => clock,
+          kvPreset: { "hidden-turns": { "thr-a": "work" } },
+          threads: { "thr-a": { ...active, visibility: "hidden" } },
+          threadEvents: { "thr-a": onAccount("work") },
+          beforeEnvRead: async () => {
+            clock = NOW + 3_000;
+          },
+          beforeThreadGet: async () => {
+            throw new Error("HTTP 503");
+          },
+        }),
+      );
+      await vi.waitFor(() => expect(t.h.harness.logEntries.map((e) => e.message)).toContain("seats counted after loading: none taken"), { timeout: 20_000 });
+      await byHand(t);
+      expect((await t.seatsOf()).work).toMatchObject({ running: 0 });
+      expect((await t.health()).corre.diferencias).toEqual([{ hilo: "thr-a", turno: "t1", hoy: null, nueva: "work" }]);
+    }, 30_000);
+
     it("goes with its thread, and another provider's turn is not in it", async () => {
       const t = await start(USES, atWork({ threadEvents: { "thr-a": onAccount("spare") } }));
       await t.active("thr-a");

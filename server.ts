@@ -1986,8 +1986,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
       },
       seats.reservations().map((r) => ({ ...r, account: seatName(r.account) })),
     );
-    // A hidden turn has no seat by the rules: where it is taken to run.
-    const counted = new Map(hiddenOn);
+    // A hidden turn has no seat by the rules: where it is taken to run. With
+    // the calculation on it has one, or is not counted (Codex R2-002).
+    const counted = new Map(balancing() ? [] : hiddenOn);
     for (const { threadId } of seats.oldTurns(deps.now(), -Infinity))
       counted.set(threadId, seatName(seats.seatOf(threadId)!.account));
     return {
