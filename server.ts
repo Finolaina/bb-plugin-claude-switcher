@@ -1026,8 +1026,9 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * Where each thread was let go to with the calculation on, till that turn
    * ends: bb asks for its environment a moment later, whatever the setting
    * says by then (Codex R2-004). `asked`: told only as bb asked, with no dispatch.
+   * `seen`: read in bb's log, where its process runs (see seatStarted).
    */
-  const given = new Map<string, { account: string; projectId: string; at: number; asked?: true }>();
+  const given = new Map<string, { account: string; projectId: string; at: number; asked?: true; seen?: true }>();
   /** By the rules, where each hidden turn under way started: it takes no seat till the calculation comes on. */
   const hiddenOn = new Map<string, string>();
   /**
@@ -1190,7 +1191,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           if (account !== undefined && !given.has(id)) given.set(id, { account, projectId, at: deps.now(), asked: true });
           unseated.set(id, projectId);
         }
-        void countUnseated();
+        void countTurns();
       }
     }
     // By the rules no thread has an account of its own: what is kept would be old when it is wanted.
@@ -1877,6 +1878,91 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         if (seat !== null) confirmSeat(threadId, seatKey(seat));
       }),
     );
+  }
+  /**
+   * The account the process of the thread's turn started on, by bb's log:
+   * bb notes an identity as each one starts and then its environment, and the
+   * environment alone when asked again in the middle of a turn, for the same
+   * process. Only of the newest process (Codex R2-001). Undefined when the
+   * log does not tell, or no turn runs yet.
+   */
+  async function processAccount(threadId: string): Promise<string | undefined> {
+    const last = { threadId, order: "desc" } as const;
+    // bb gives 100 at most.
+    const [[turn], started] = await Promise.all([
+      bb.sdk.threads.events.list({ ...last, types: ["turn/started", "turn/completed"], limit: "1" }),
+      bb.sdk.threads.events.list({ ...last, types: ["provider.env-resolved", "thread/identity"], limit: "100" }),
+    ]);
+    // A turn asked for and not started yet: its process may be a new one, not noted.
+    if (turn?.type !== "turn/started") return undefined;
+    const row = started[started.findIndex((r) => r.type === "thread/identity") - 1];
+    if (row?.type !== "provider.env-resolved") return undefined;
+    const own = row.data.entries.find((e) => e.name === ENV_VAR);
+    if (own === undefined) return current.defaultAccountName;
+    const reason = own.reason ?? null;
+    const name = accountFromNote(reason) ?? /^Claude Switcher: cuenta (.+) para este hilo$/.exec(reason ?? "")?.[1];
+    return accounts.some((a) => a.name === name) ? name : undefined;
+  }
+  /**
+   * With the calculation on, a turn it never placed, in a process of before
+   * it came on, was counted on its project's account, wherever that process
+   * runs (26-dic 11:26): from now on it is where bb says it started.
+   */
+  async function seatStarted(): Promise<void> {
+    if (!balancing()) return;
+    await Promise.all(
+      [...turnsUnderWay].map(async ([threadId, projectId]) => {
+        const turn = seats.turnOf(threadId);
+        // The same turn, with a seat, that no dispatch placed (or that did
+        // before a reload) and not looked at yet; one whose start is being
+        // read is looked at once it is (Codex R2-003, R2-004).
+        const unplaced = () => {
+          const told = given.get(threadId);
+          return (
+            balancing() &&
+            turn !== undefined &&
+            seats.turnOf(threadId) === turn &&
+            !starting.has(threadId) &&
+            (told === undefined || (told.asked === true && told.seen !== true))
+          );
+        };
+        if (!unplaced()) return;
+        const read = await within(
+          Promise.all([processAccount(threadId), bb.sdk.threads.get({ threadId })]),
+          DISPATCH_LIMIT_MS,
+          `thread ${threadId}: where its process started was not read`,
+        );
+        if (typeof read !== "object" || !unplaced()) return;
+        const [account, thread] = read.value;
+        if (account === undefined) return;
+        const at = deps.now();
+        given.set(threadId, { account, projectId, at, asked: true, seen: true });
+        // A hidden one goes on following its project.
+        if (notTheUsersThread(thread) === null) {
+          placedThreads.set(threadId, { account, projectId, lastTurnAt: at, movedAt: placedThreads.get(threadId)?.movedAt ?? null });
+          void storePlaced();
+        }
+        const key = seatKey(account);
+        // Also what is stored, unread or of before (Codex R3-003).
+        runningSeats.set(threadId, key);
+        storeRunning();
+        // Standing still or not, and as old as it was (Codex R2-002).
+        if (seats.move(threadId, key) === null) return;
+        admitWaiting(true);
+        bb.log.info(`thread ${threadId}: running on ${seatName(key)}; its process started there; ${occupancy(key)}`);
+      }),
+    );
+  }
+  /** The turns not counted, or not where they run, put right: after each refresh and as the calculation comes on. */
+  async function countTurns(): Promise<void> {
+    try {
+      await countUnseated();
+      await seatStarted();
+    } catch (error) {
+      bb.log.warn(
+        `the turns not counted as they started were not counted: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
   /**
    * Before a turn of the thread starts on `account`: null when it has a
@@ -3147,6 +3233,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   async function refreshByHand(): Promise<void> {
     try {
       await refreshAll();
+      await countTurns();
     } finally {
       await bannerPass;
     }
@@ -6807,8 +6894,12 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         );
       return [];
     }
+    /** Read meanwhile in bb's log where its process runs: that stands (Codex R3-002). */
+    const seen = () => turnsUnderWay.has(threadId) && given.get(threadId)?.seen === true;
     /** Kept till the turn ends: a failure is that account's, whatever the project's is by then (Codex R5-002, R5-004). */
-    const stays = (account: string) => given.set(threadId, { account, projectId, at: deps.now(), asked: true });
+    const stays = (account: string) => {
+      if (!seen()) given.set(threadId, { account, projectId, at: deps.now(), asked: true });
+    };
     // Not read in time: as its dispatch, a moment ago, left it.
     const read = await within(
       projectAccount(projectId),
@@ -6824,6 +6915,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     };
     /** The turn runs on another account than the one chosen: counted there. */
     const runsOn = (account: string | null) => {
+      if (seen()) return;
       dispatchEpoch.delete(threadId);
       const at = deps.now();
       if (account === null) {
@@ -6875,7 +6967,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     if (name === current.defaultAccountName) {
       // A variable came meanwhile (a pick by hand): nothing given here takes
       // one away, and the turn runs where it says (Codex R3-004).
-      if (home === null || home.bare) {
+      if (home === null || home.bare || seen()) {
         if (balancing() && !given.has(threadId)) stays(name);
         return [];
       }
@@ -7151,6 +7243,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
     if (why === "stay") return "es la elegida a mano para el proyecto";
     if (why === "best") return "su caché ya estaba fría";
     if (why === "expiring") return `${to} va a perder cuota en su reinicio`;
+    if (why === "sooner") return `${to} va a perder cuota y se reinicia antes que ${from}`;
     if (why === "risk") return `${from} iba a cortar el turno (sesión o semana a punto de agotarse)`;
     if (loggedOut(from)) return `${from} no tiene sesión iniciada`;
     const lost = sessionLostOn(from, projectId);
@@ -9613,13 +9706,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
             `usage refresh failed: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
-        try {
-          await countUnseated();
-        } catch (error) {
-          bb.log.warn(
-            `the turns not counted as they started were not counted: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
+        await countTurns();
         await parkStill().catch((error: unknown) =>
           bb.log.warn(
             `the threads standing still were not looked for: ${error instanceof Error ? error.message : String(error)}`,

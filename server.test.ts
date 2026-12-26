@@ -545,6 +545,8 @@ async function host(
           }) => {
             if (options.threadEventsError !== undefined)
               throw new Error(options.threadEventsError);
+            // As bb 0.51 answers (asked to the real one, 26-dic).
+            if (Number(args.limit ?? 0) > 100) throw new Error("Thread event limit cannot exceed 100");
             await options.beforeEvents?.(args.threadId);
             const rows = (options.threadEvents?.[args.threadId] ?? [])
               .filter(
@@ -26455,6 +26457,221 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(await goes("thr-c")).toEqual(dir("work"));
     await t.h.harness.behavior.runCli(["use", "proj-1", "default"]);
     expect(await goes("thr-d")).toEqual(dir("spare"));
+  });
+
+  /** bb's log of a process started with `reason`, its turn under way. */
+  const startedWith = (reason: string | null, last = "turn/started"): Record<string, LoggedEvent[]> => ({
+    "thr-a": [
+      { seq: 1, type: "thread/identity", data: {} },
+      { seq: 2, type: "provider.env-resolved", data: { entries: reason === null ? [] : [{ name: ENV_VAR, reason }] } },
+      { seq: 3, type: "turn/started", data: {} },
+      { seq: 4, type: "turn/completed", data: {} },
+      // Asked again in the middle of a turn: the process is the same one.
+      { seq: 5, type: "provider.env-resolved", data: { entries: [{ name: ENV_VAR, reason: ownNote("work") }] } },
+      { seq: 6, type: last, data: {} },
+    ],
+  });
+  /** The periodic refresh, once. */
+  const pass = async (t: Started) => {
+    const run = t.h.harness.behavior.runService("usage-refresh");
+    for (let i = 0; i < 5; i += 1) await settled();
+    run.controller.abort();
+    await run.done;
+  };
+  const seatedOn = (t: Started) => {
+    const line = (l: { message: string }) => /^thread thr-a: running on ([^; ]+)/.exec(l.message)?.[1];
+    return t.h.harness.logEntries.map(line).filter((x) => x !== undefined).at(-1);
+  };
+
+  it("a turn no dispatch placed, in a process of before, is counted where bb says that process started (26-dic 11:26)", async () => {
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")) }));
+    await t.active("thr-a");
+    expect(seatedOn(t)).toBe("work");
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+    expect(((await kvOf(t, "thread-accounts")) as { threads: Record<string, { account: string }> }).threads["thr-a"]?.account).toBe("spare");
+  });
+
+  it("... also started by the calculation, or with no variable: on the default account", async () => {
+    const t = await start(USES, atWork({ threadEvents: startedWith("Claude Switcher: cuenta spare para este hilo") }));
+    await t.active("thr-a");
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+    dispose();
+    const bare = await start(USES, atWork({ threadEvents: startedWith(null) }));
+    await bare.active("thr-a");
+    await pass(bare);
+    expect(seatedOn(bare)).toBe("main");
+  });
+
+  it("... and left where it is when bb's log does not tell: another variable, its turn not started yet, no process seen", async () => {
+    for (const threadEvents of [startedWith("a mano"), startedWith(ownNote("spare"), "turn/completed"), {}]) {
+      const t = await start(USES, atWork({ threadEvents }));
+      await t.active("thr-a");
+      await pass(t);
+      expect(seatedOn(t)).toBe("work");
+      dispose();
+    }
+  });
+
+  it("... never an older process's: the newest one says nothing yet of its account (R2-001)", async () => {
+    const log = startedWith(ownNote("spare"))["thr-a"]!.slice(0, 4);
+    const events = { "thr-a": [...log, { seq: 5, type: "thread/identity", data: {} }, { seq: 6, type: "turn/started", data: {} }] };
+    const t = await start(USES, atWork({ threadEvents: events }));
+    await t.active("thr-a");
+    await pass(t);
+    expect(seatedOn(t)).toBe("work");
+    // Its account noted, it is read then.
+    events["thr-a"] = [...events["thr-a"], { seq: 7, type: "provider.env-resolved", data: { entries: [{ name: ENV_VAR, reason: ownNote("spare") }] } }];
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+  });
+
+  it("... one that stands still goes there standing still, and as old as it was (R2-002)", async () => {
+    const threads = { "thr-a": { status: "active", hasPendingInteraction: true } as Partial<ThreadResponse> };
+    const last = { seq: 7, type: "system/interaction/lifecycle", data: {}, createdAt: NOW };
+    const threadEvents = { "thr-a": [...startedWith(ownNote("spare"))["thr-a"]!, last as LoggedEvent] };
+    const t = await start(USES, atWork({ threads, threadEvents, settings: { balance: "rules" } }));
+    await t.active("thr-a");
+    t.at(16 * 60_000);
+    await t.refresh();
+    expect((await t.seatsOf()).work).toMatchObject({ running: 0, parked: ["thr-a"] });
+    await t.h.harness.behavior.setSettings({ balance: "on" });
+    await pass(t);
+    expect((await t.seatsOf()).work.parked).toBeUndefined();
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 0, parked: ["thr-a"] });
+  });
+
+  it("... a turn that began while the log was read is not counted by it (R2-003)", async () => {
+    let meanwhile: (() => Promise<void>) | null = null;
+    const beforeEvents = async () => {
+      const then = meanwhile;
+      meanwhile = null;
+      await then?.();
+    };
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")), beforeEvents }));
+    await t.active("thr-a");
+    meanwhile = async () => {
+      await t.idle("thr-a");
+      await t.active("thr-a");
+    };
+    await pass(t);
+    expect(meanwhile).toBeNull();
+    expect(seatedOn(t)).toBe("work");
+  });
+
+  it("... a message in the middle of its turn, before the first refresh, does not hide it (N2), nor puts it back on its project's (N5)", async () => {
+    for (const [reason, account] of [[ownNote("spare"), "spare"], [null, "main"]] as const) {
+      const t = await start(USES, atWork({ threadEvents: startedWith(reason) }));
+      await t.active("thr-a");
+      await t.envOf("thr-a");
+      await pass(t);
+      expect(seatedOn(t)).toBe(account);
+      await t.envOf("thr-a");
+      await pass(t);
+      expect(seatedOn(t)).toBe(account);
+      const kept = (await kvOf(t, "thread-accounts")) as { threads: Record<string, { account: string; lastTurnAt: number | null }> };
+      expect(kept.threads["thr-a"]).toMatchObject({ account, lastTurnAt: NOW });
+      dispose();
+    }
+  });
+
+  it("... a hidden one is counted there and goes on following its project (N4)", async () => {
+    const events = startedWith(ownNote("spare"));
+    const threads = { "thr-a": { status: "active", visibility: "hidden" } as Partial<ThreadResponse> };
+    const t = await start(USES, atWork({ threads, threadEvents: events }));
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+    expect(((await kvOf(t, "thread-accounts")) as { threads?: object } | undefined)?.threads ?? {}).toEqual({});
+  });
+
+  it("... also by the refresh asked for by hand (R2-005)", async () => {
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")) }));
+    await t.active("thr-a");
+    expect(seatedOn(t)).toBe("work");
+    await t.h.harness.behavior.runCli(["refresh"]);
+    expect(seatedOn(t)).toBe("spare");
+  });
+
+  it("... and one whose start is still being read waits for the next refresh (R2-004)", async () => {
+    let hang = false;
+    let go = () => {};
+    const options = atWork({
+      threadEvents: startedWith(ownNote("spare")),
+      settings: { balance: "rules" },
+      beforeEnvRead: async () => {
+        if (hang) await new Promise<void>((r) => (go = r));
+      },
+    });
+    const t = await start(USES, options);
+    hang = true;
+    const started = t.active("thr-a");
+    await settled();
+    hang = false;
+    // Coming on, its seat is counted by another read, which ends first.
+    await t.h.harness.behavior.setSettings({ balance: "on" });
+    await settled();
+    expect(seatedOn(t)).toBe("work");
+    go();
+    await started;
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+  });
+
+  it("... also one bb asked about before it said its turn began («Send now», R3-001)", async () => {
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")) }));
+    expect(await t.envOf("thr-a")).toEqual(dir("work"));
+    await t.active("thr-a");
+    expect(seatedOn(t)).toBe("work");
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+    const kept = (await kvOf(t, "thread-accounts")) as { threads: Record<string, { account: string }> };
+    expect(kept.threads["thr-a"]?.account).toBe("spare");
+  });
+
+  it("... an answer to bb still being read as it is put right does not undo it: its limit is of where it runs (R3-002, O1)", async () => {
+    let hang = false;
+    let go = () => {};
+    const beforeEnvRead = async () => {
+      if (hang) await new Promise<void>((r) => (go = r));
+    };
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")), beforeEnvRead }));
+    await t.active("thr-a");
+    hang = true;
+    const asked = t.envOf("thr-a");
+    await settled();
+    hang = false;
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
+    go();
+    await asked;
+    await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thr-a" }));
+    await settled();
+    const met = t.h.harness.logEntries.map((l) => /^thread thr-a: its turn met a usage limit on (\w+)/.exec(l.message)?.[1]);
+    expect(met.filter((x) => x !== undefined)).toEqual(["spare"]);
+  });
+
+  it("... and stays right over a reload, whatever was stored before (R3-003)", async () => {
+    const threads = { "thr-a": { status: "active" } as Partial<ThreadResponse> };
+    const log = { threads, threadEvents: startedWith(ownNote("spare")) };
+    const unread = await start(USES, atWork({ ...log, kvReadError: "disk" }));
+    await pass(unread);
+    expect(seatedOn(unread)).toBe("spare");
+    expect(await kvOf(unread, "running-seats")).toEqual({ "thr-a": "uuid-spare" });
+    dispose();
+    const t = await start(USES, atWork({ ...log, kvPreset: { ...placedBy("on", "spare"), "running-seats": { "thr-a": "uuid-work" } } }));
+    await pass(t);
+    expect((await t.seatsOf()).spare).toMatchObject({ running: 1 });
+    expect((await t.seatsOf()).work).toMatchObject({ running: 0 });
+  });
+
+  it("... nor is one a dispatch placed asked about", async () => {
+    const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("work")) }));
+    await t.send("thr-a");
+    expect(await t.envOf("thr-a")).toEqual(dir("spare"));
+    await t.active("thr-a");
+    await pass(t);
+    expect(seatedOn(t)).toBe("spare");
   });
 
   it("an account really called `default`, missed by one read and seen by the next, is pinned, not let go of", async () => {

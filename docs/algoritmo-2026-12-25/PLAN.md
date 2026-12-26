@@ -43,6 +43,10 @@ despacho y el arranque, el turno se apunta donde corre de verdad.
 - Caché caliente: se queda, salvo que su cuenta no pueda con el turno, lo vaya a cortar, o haya otra con sobrante que se
   pierde en menos de 6 h (6 h y no 12: los mismos cortes con menos de la mitad de traslados con la caché caliente,
   `SIMULADOR.md`). «Lo vaya a cortar», en caliente, es en la próxima media hora (`leaveHorizonH`). Igualar porcentajes no mueve a nadie. Tras moverse, 1 h de descanso.
+- Caché caliente en una cuenta sin sobrante (desde la 0.3.4; Aitor, 2026-12-26: «que las primeras cuentas en gastar sean
+  las próximas»): sale hacia la cuenta con sobrante que antes se reinicia, si es antes que la suya y en menos de 72 h
+  (`soonerMs`). Cuenta como «sin sobrante» también la que tiene la sesión o la semana a punto de cortar; una sin leer,
+  no. Nunca hacia una cuenta con sesión de 5 h (las Team). `SIMULADOR.md`, «Salir en caliente».
 - `use` a mano (proyecto): sus hilos van ahí mientras la cuenta pueda.
 
 ## Mando

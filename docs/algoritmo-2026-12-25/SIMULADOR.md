@@ -53,6 +53,44 @@ suma de todos los hilos; con la demanda por encima de lo que dan las cuentas, ni
 - Estas comparaciones se midieron antes de corregir cómo lee el simulador el ritmo de la sesión (0.3.1): entonces el
   cálculo elegido perdía 523, 143, 66, 148, 27 y 24. La tabla de arriba ya lleva la corrección.
 
+## Salir en caliente (0.3.4, 2026-12-26)
+
+Un hilo activo se quedaba en una cuenta sin sobrante aunque otra fuera a perder su cuota en un día. Suma de ocho demandas
+con el peso «mitad» (×0,7 a ×1,5) y cinco con el «normal» (×0,6 a ×1), dos semanas cada una; cuenta nuestra.
+
+| Peso | Criterio | Puntos perdidos | Turnos cortados | Traslados con caché caliente | Horas de espera |
+|---|---|---|---|---|---|
+| mitad | no sale (0.3.3) | 4.265 | 251 | 3.336 | 0 |
+|  | a la mejor, Team incluida | 3.925 | 221 | 6.533 | 0 |
+|  | solo a una Ultra, en menos de 48 h | 4.032 | 218 | 4.396 | 0 |
+|  | **solo a una Ultra, en menos de 72 h** | **4.002** | **190** | **4.950** | **0** |
+|  | solo a una Ultra, en menos de 96 h | 4.000 | 174 | 5.175 | 0 |
+|  | 72 h, con 3 h de descanso tras moverse | 3.998 | 255 | 4.687 | 0 |
+|  | 72 h, con 6 h de descanso | 4.028 | 217 | 4.445 | 0 |
+|  | 72 h, con 12 h de descanso | 4.076 | 228 | 4.412 | 0 |
+| normal | no sale (0.3.3) | 1.618 | 335 | 1.428 | 2.348 |
+|  | a la mejor, Team incluida | 1.313 | 364 | 2.805 | 1.470 |
+|  | solo a una Ultra, en menos de 48 h | 1.415 | 309 | 1.756 | 1.659 |
+|  | **solo a una Ultra, en menos de 72 h** | **1.355** | **270** | **2.016** | **1.398** |
+|  | solo a una Ultra, en menos de 96 h | 1.353 | 340 | 2.249 | 1.276 |
+|  | 72 h, con 3 h de descanso tras moverse | 1.383 | 287 | 1.926 | 1.511 |
+|  | 72 h, con 6 h de descanso | 1.369 | 341 | 1.881 | 1.483 |
+|  | 72 h, con 12 h de descanso | 1.409 | 309 | 1.859 | 1.553 |
+
+- Lo firme es la cuota perdida: un 6 % menos con el peso «mitad» y un 16 % menos con el «normal», y baja en todas las
+  variantes de la tabla.
+- Los cortes no se cuentan como mejora. En la variante elegida bajan (190 frente a 251, y 270 frente a 335), pero entre
+  variantes casi iguales van de 174 a 255 con «mitad» y de 270 a 364 con «normal», y alguna pasa de los de antes.
+  No se ha medido cuánto de eso es azar.
+- Con la Team incluida se pierde algo menos, con más cortes en el peso «normal» y el doble de traslados. Por eso se deja
+  fuera la cuenta con sesión de 5 h; a ella siguen llegando los hilos nuevos, los fríos y los que salen por otro motivo.
+- 72 h es una elección, no un óptimo: 48 h también mejora la cuota en los dos pesos, y con 96 h el resultado es parecido.
+- Un descanso más largo tras moverse (3, 6 y 12 h en vez de 1 h) quita entre un 4 y un 11 % de los traslados, no mejora la
+  cuota de forma clara (con «mitad» y 3 h, 4 puntos de 4.002) y da más cortes que la elegida en todos los casos: no se añadió.
+- El precio: un 41-48 % más de traslados con la caché caliente, que vuelven a leer la conversación entera en la cuenta
+  que iba a perder la cuota.
+- Los proyectos fijados a mano no están en la simulación: ganan al cálculo.
+
 ## Lo que no ve
 
 Los turnos son los que hubo: no ve los que se habrían lanzado de haber más sitio. Las lecturas de uso llegan cada 5 min,

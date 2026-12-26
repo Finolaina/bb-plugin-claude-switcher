@@ -281,6 +281,16 @@ export class Seats {
     return { over };
   }
 
+  /** The thread's turn is found to run on `account`: its seat goes there as it is, parked or not, and as old. The account it was on; null when it has none or was there. */
+  move(threadId: string, account: string): string | null {
+    const seat = this.seats.get(threadId);
+    if (seat === undefined || seat.account === account) return null;
+    const from = seat.account;
+    seat.account = account;
+    this.changed();
+    return from;
+  }
+
   /** The thread's running turn stands still: its seat goes to others till unpark. Its account; null when it runs none. */
   park(threadId: string): string | null {
     const seat = this.seats.get(threadId);
