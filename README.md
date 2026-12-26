@@ -814,7 +814,8 @@ bb claude-switcher release                # remove every CLAUDE_CONFIG_DIR this 
 `default` means the default account unless a subdirectory is actually
 named `default`, and it lets go of the project: nothing pins it. To pin a
 project to the default account, use its own name (`defaultAccountName`); while
-that name is still `default`, pick it in the thread header or in Settings.
+that name is still `default`, pick it in the account menu of a new thread (the
+thread header and Settings ignore a pick of the account already shown).
 
 ## Settings
 

@@ -13,7 +13,7 @@ project uses [Semantic Versioning](https://semver.org/).
 - `use <proyecto> default` suelta el proyecto, como dice su ayuda. Antes lo
   dejaba fijado a la cuenta por defecto y el cálculo no podía moverlo. Para
   fijarlo a esa cuenta, por su nombre (`defaultAccountName`) o, si aún se llama
-  `default`, desde la interfaz.
+  `default`, desde el menú de cuentas de un hilo nuevo.
 
 La 0.3.2 no se publicó.
 
