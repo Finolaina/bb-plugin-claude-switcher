@@ -26629,13 +26629,15 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(kept.threads["thr-a"]?.account).toBe("spare");
   });
 
-  it("... an answer to bb still being read as it is put right does not undo it: its limit is of where it runs (R3-002, O1)", async () => {
+  it.each([false, true])("... an answer to bb still being read as it is put right does not undo it: its limit is of where it runs (R3-002, O1; a variable set outside meanwhile: %s)", async (outside) => {
     let hang = false;
     let go = () => {};
     const beforeEnvRead = async () => {
       if (hang) await new Promise<void>((r) => (go = r));
     };
     const t = await start(USES, atWork({ threadEvents: startedWith(ownNote("spare")), beforeEnvRead }));
+    // Asked about before its turn began too: this answer has an account to undo it with.
+    if (outside) await t.envOf("thr-a");
     await t.active("thr-a");
     hang = true;
     const asked = t.envOf("thr-a");
@@ -26643,8 +26645,13 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     hang = false;
     await pass(t);
     expect(seatedOn(t)).toBe("spare");
+    if (outside) t.h.env.set("proj-1", [VAR("a mano")]);
     go();
     await asked;
+    await settled();
+    expect(await kvOf(t, "thread-accounts")).toMatchObject({ threads: { "thr-a": { account: "spare" } } });
+    // Out of this plugin's hands from here on: its failures too.
+    if (outside) return;
     await t.h.harness.behavior.emitThreadEvent("turn.failed", failure({ threadId: "thr-a" }));
     await settled();
     const met = t.h.harness.logEntries.map((l) => /^thread thr-a: its turn met a usage limit on (\w+)/.exec(l.message)?.[1]);
@@ -26989,6 +26996,11 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
     expect(await kvOf(t, "pins-at")).toEqual({ "proj-1": NOW + 60_000 });
     expect((await cli("use", "proj-1", "default")).stdout).toBe("Website → default (unpinned)\n");
     expect((await cli("history")).stdout).toMatch(/spare → main\tReleased by hand/);
+    // Pinned where it runs without it: no move to note, and said all the same.
+    await cli("use", "proj-1", "main");
+    await cli("use", "proj-1", "default");
+    await cli("use", "proj-1", "default");
+    expect(t.h.harness.logEntries.filter((l) => l.message === "project proj-1: released by hand, on main as it was")).toHaveLength(1);
     // One bb no longer has is let go of by its id, and pinned to nothing.
     expect((await cli("use", "proj-gone", "spare")).exitCode).toBe(1);
     expect((await cli("use", "proj-gone", "default")).stdout).toBe("proj-gone → default (unpinned)\n");

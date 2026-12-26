@@ -3960,6 +3960,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         excursions.delete(projectId);
         // Any pick, the default account's too: it is the user's choice.
         freed = free && to === null;
+        const pinned = pins.get(projectId);
         if (freed) pins.delete(projectId);
         else {
           pins.set(projectId, to?.name ?? current.defaultAccountName);
@@ -3976,7 +3977,11 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
         const fromName = from.account ?? current.defaultAccountName;
         const toName = to?.name ?? current.defaultAccountName;
         measuredPick = collector.get(toName) !== undefined;
-        if (toName === fromName) return;
+        if (toName === fromName) {
+          // Where it was already: no move for the history, and still let go of.
+          if (freed && pinned !== undefined) bb.log.info(`project ${projectId}: released by hand, on ${toName} as it was`);
+          return;
+        }
         bb.log.info(
           `project ${projectId}: ${freed ? "released" : "picked"} by hand, ${fromName} → ${toName}`,
         );

@@ -6,6 +6,21 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-26
+
+### Añadido
+
+- `list` enseña los proyectos fijados a mano, a qué cuenta y desde cuándo
+  (también en `--json`, como `pinned`). Lo fijado antes de esta versión sale
+  sin fecha.
+
+### Arreglado
+
+- Soltar un proyecto con `use <proyecto> default` queda apuntado como soltado
+  («Released by hand»), no como fijado; y si ya estaba en la cuenta por
+  defecto, también se dice en el registro.
+- `use <id> default` suelta también un proyecto fijado que ya no existe en bb.
+
 ## [0.3.4] - 2026-12-26
 
 ### Cambiado
