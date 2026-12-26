@@ -1216,7 +1216,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
           if (account !== undefined && !given.has(id)) given.set(id, { account, projectId, at: deps.now(), asked: true });
           unseated.set(id, projectId);
         }
-        void countTurns();
+        balanceCounts += 1;
+        void countTurns().finally(() => (balanceCounts -= 1));
       }
     }
     // By the rules no thread has an account of its own: what is kept would be old when it is wanted.
@@ -1454,6 +1455,8 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
   let seatsComplete = false;
   /** A count is under way (see countSeats). */
   let seatsCounting = false;
+  /** The counts under way of the turns that had no seat as the calculation came on. */
+  let balanceCounts = 0;
   /** A message waited for the count: bb is asked again once it is done. */
   let seatsAwaited = false;
   /**
@@ -2001,7 +2004,7 @@ export async function createPlugin(bb: BbPluginApi, deps: PluginDeps) {
    * and while they are counted again.
    */
   function correNow(): { tabla: Turno[]; diferencias: Diferencia[] } | null {
-    if (!underWayListed || seatsCounting) return null;
+    if (!underWayListed || seatsCounting || balanceCounts > 0) return null;
     const reserved = reservas();
     const tabla = corre.table(
       deps.now(),

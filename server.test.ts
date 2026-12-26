@@ -27407,6 +27407,51 @@ describe("one calculation per thread (balance = on; Aitor 2026-12-25)", () => {
       expect((await t.health()).corre.tabla.at(-1)).toEqual({ hilo: last, turno: "t2", cuenta: "work", estado: "visto", desde: iso(at(5)) });
     });
 
+    it("while the calculation coming on counts the turns with no seat, nothing is told", async () => {
+      const gates: (() => void)[] = [];
+      let held = false;
+      const beforeEnvRead = async () => {
+        if (held) await new Promise<void>((r) => gates.push(r));
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("work") }, beforeEnvRead }));
+      held = true;
+      // Where it is counted by the rules is still being read.
+      const beginning = t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await settled();
+      held = false;
+      await byHand(t);
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+      held = true;
+      await t.h.harness.behavior.setSettings({ balance: "on" });
+      await settled();
+      expect((await t.health()).corre).toBeNull();
+      held = false;
+      for (const go of gates) go();
+      await beginning;
+      await settled();
+      await byHand(t);
+      expect((await t.seatsOf()).work).toMatchObject({ running: 1 });
+      expect((await t.health()).corre).toEqual({ tabla: [visto("thr-a", "work")], diferencias: [] });
+      expect(said(t)).toEqual([]);
+    });
+
+    it("... and one it could not count is told as such after", async () => {
+      let down = false;
+      const beforeEnvRead = async () => {
+        if (down) throw new Error("HTTP 503");
+      };
+      const t = await start(USES, atWork({ ...RULES, threads: { "thr-a": { visibility: "hidden" } }, threadEvents: { "thr-a": onAccount("work") }, beforeEnvRead }));
+      down = true;
+      await t.active("thr-a", "proj-1", { visibility: "hidden" });
+      await byHand(t);
+      await t.h.harness.behavior.setSettings({ balance: "on" });
+      await vi.waitFor(async () => expect((await t.health()).corre).not.toBeNull(), { timeout: 20_000 });
+      expect((await t.health()).corre).toEqual({
+        tabla: [visto("thr-a", "work")],
+        diferencias: [{ hilo: "thr-a", turno: "t1", hoy: null, nueva: "work" }],
+      });
+    }, 30_000);
+
     it("goes with its thread, and another provider's turn is not in it", async () => {
       const t = await start(USES, atWork({ threadEvents: { "thr-a": onAccount("spare") } }));
       await t.active("thr-a");
