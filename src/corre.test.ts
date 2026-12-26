@@ -5,9 +5,10 @@ import {
   type LogQuery,
   type LogRow,
 } from "./bb-log-fixture.js";
-import { accountAt, readTurn, type AccountOf } from "./corre.js";
+import { accountAt, Corre, readTurn, type AccountOf } from "./corre.js";
 
 const NOW = 1_000_000_000_000;
+const MIN = 60_000;
 /** Each row a second after the one before. */
 const at = (seq: number) => NOW + seq * 1_000;
 const { identity, env, started, completed } = logRows(at);
@@ -237,5 +238,262 @@ describe("accountAt: any turn, open or closed", () => {
     ];
     expect(await accountAt(bb(log).list, 3, accountOf)).toBe("spare");
     expect(await accountAt(bb(log).list, 7, accountOf)).toBe("work");
+  });
+});
+
+describe("Corre: hilo → { turno, cuenta, estado, desde }", () => {
+  /** Every thread's log, bb down or not, and the table over it, as the refresh uses it. */
+  function world(logs: Record<string, LogRow[]> = {}) {
+    const corre = new Corre();
+    const w = {
+      corre,
+      logs,
+      now: NOW,
+      down: false,
+      /** What the refresh reads, not applied yet. */
+      reads: () =>
+        Promise.all(
+          corre.asked().map(async (ask) => ({
+            ...ask,
+            read: await readTurn(
+              async (args) => {
+                if (w.down) throw new Error("HTTP 503");
+                return listLog(w.logs[ask.hilo] ?? [], args);
+              },
+              ask.seen,
+              accountOf,
+            ),
+          })),
+        ),
+      pass: async () => corre.apply(await w.reads(), w.now),
+      /** One line per thread; the project's account is work. */
+      table: () =>
+        corre
+          .table(w.now, () => "work", [])
+          .map((t) => `${t.hilo} ${t.turno} ${t.cuenta} ${t.estado}`),
+      begins: (hilo: string, reservada: string | null = null) =>
+        corre.begins(hilo, "proj-1", reservada, w.now),
+    };
+    return w;
+  }
+  const onSpare = [identity(1), env(2, "spare"), started(3, "t1")];
+
+  it("a turn that began is not checked, on the seat it had or its project's, till the log says where it runs", async () => {
+    const w = world({ a: onSpare });
+    w.begins("a", "main");
+    w.begins("b");
+    expect(w.table()).toEqual([
+      "a null main sin comprobar",
+      "b null work sin comprobar",
+    ]);
+    await w.pass();
+    expect(w.table()).toEqual([
+      "a t1 spare visto",
+      "b null work sin comprobar",
+    ]);
+    // As old as its turn, not as its read.
+    expect(w.corre.table(w.now, () => null, [])[0]).toMatchObject({
+      desde: at(3),
+    });
+  });
+
+  it("a reservation is told from what is seen, and gives way to it", async () => {
+    const w = world({ a: onSpare });
+    const held = [
+      { threadId: "a", account: "main", at: NOW },
+      { threadId: "b", account: "main", at: NOW + 1 },
+    ];
+    w.begins("a");
+    await w.pass();
+    expect(w.corre.table(w.now, () => null, held)).toEqual([
+      {
+        hilo: "a",
+        turno: "t1",
+        cuenta: "spare",
+        estado: "visto",
+        desde: at(3),
+      },
+      {
+        hilo: "b",
+        turno: null,
+        cuenta: "main",
+        estado: "reservado",
+        desde: NOW + 1,
+      },
+    ]);
+  });
+
+  it("what was seen stays through any time without a read, till the turn is another", async () => {
+    const w = world({ a: onSpare });
+    w.begins("a");
+    await w.pass();
+    w.down = true;
+    for (let i = 0; i < 5; i += 1) {
+      w.now += 30 * MIN;
+      await w.pass();
+      expect(w.table()).toEqual(["a t1 spare visto"]);
+    }
+    // Another turn, its process not told: never seen, with its own time.
+    w.down = false;
+    w.logs.a = [...onSpare, completed(4, "t1"), identity(5), started(6, "t2")];
+    await w.pass();
+    expect(w.table()).toEqual(["a t2 work sin comprobar"]);
+    w.now += 10 * MIN - 1;
+    await w.pass();
+    expect(w.table()).toEqual(["a t2 work sin comprobar"]);
+    w.now += 1;
+    expect(w.table()).toEqual(["a t2 null sin plaza"]);
+  });
+
+  it("not read, it counts for 10 min from the first failed read, which the next ones do not renew", async () => {
+    const w = world({ a: onSpare });
+    w.down = true;
+    w.begins("a", "main");
+    // Not asked about yet: nothing failed.
+    w.now += 20 * MIN;
+    expect(w.table()).toEqual(["a null main sin comprobar"]);
+    for (let i = 0; i < 5; i += 1) {
+      await w.pass();
+      expect(w.table()).toEqual(["a null main sin comprobar"]);
+      w.now += 2 * MIN;
+    }
+    expect(w.table()).toEqual(["a null null sin plaza"]);
+    // Half read, its turn known: the same time goes on.
+    w.down = false;
+    w.logs.a = [identity(1), started(3, "t1")];
+    await w.pass();
+    expect(w.table()).toEqual(["a t1 null sin plaza"]);
+    // Back at last: where it runs, as old as its turn.
+    w.logs.a = onSpare;
+    await w.pass();
+    expect(w.corre.table(w.now, () => "work", [])).toEqual([
+      {
+        hilo: "a",
+        turno: "t1",
+        cuenta: "spare",
+        estado: "visto",
+        desde: at(3),
+      },
+    ]);
+  });
+
+  it("a turn whose end was not announced goes as it is read, also long after and never seen; the one before it ends nothing", async () => {
+    const w = world({ a: onSpare, c: [completed(3, "t0")] });
+    w.begins("a");
+    await w.pass();
+    // Asked for after t0 ended: its own start is not in the log yet.
+    w.now = at(4);
+    w.begins("c");
+    w.begins("b");
+    w.logs.a = [...onSpare, completed(4, "t1", "interrupted")];
+    await w.pass();
+    expect(w.table()).toEqual([
+      "b null work sin comprobar",
+      "c null work sin comprobar",
+    ]);
+    expect(w.corre.endedTurn("a")).toBe("t1");
+    w.now = at(5) + 11 * MIN;
+    await w.pass();
+    expect(w.table()).toEqual([
+      "b null null sin plaza",
+      "c null null sin plaza",
+    ]);
+    w.logs.c = [
+      completed(3, "t0"),
+      started(5, "t1"),
+      completed(6, "t1", "failed"),
+    ];
+    await w.pass();
+    expect(w.table()).toEqual(["b null null sin plaza"]);
+  });
+
+  it("goes with its turn's end or its thread, never for missing from a list", async () => {
+    const w = world({ a: onSpare, b: onSpare });
+    w.corre.listed("a", "proj-1", NOW);
+    w.begins("b");
+    await w.pass();
+    // Listed again, or without it: as it was.
+    w.corre.listed("a", "proj-1", NOW + MIN);
+    expect(w.table()).toEqual(["a t1 spare visto", "b t1 spare visto"]);
+    w.corre.ends("a");
+    expect(w.table()).toEqual(["b t1 spare visto"]);
+  });
+
+  it("a read crossed by an announcement of its thread says nothing", async () => {
+    const w = world({ a: onSpare, b: onSpare });
+    w.begins("a");
+    w.begins("b");
+    const reads = await w.reads();
+    w.begins("a", "main");
+    w.corre.ends("b");
+    w.corre.apply(reads, w.now);
+    expect(w.table()).toEqual(["a null main sin comprobar"]);
+  });
+
+  it.each([
+    ["a", "b"],
+    ["b", "a"],
+  ])(
+    "two threads crossed are put right together, whoever answers first (%s, %s)",
+    async (...order) => {
+      const w = world({
+        a: onSpare,
+        b: [identity(1), env(2, "work"), started(3, "t1")],
+      });
+      // The plugin has each where the other runs.
+      w.begins("a", "work");
+      w.begins("b", "spare");
+      const reads = await w.reads();
+      reads.sort((x, y) => order.indexOf(x.hilo) - order.indexOf(y.hilo));
+      expect(w.table()).toEqual([
+        "a null work sin comprobar",
+        "b null spare sin comprobar",
+      ]);
+      w.corre.apply(reads, w.now);
+            expect(w.table()).toEqual([
+        "a t1 spare visto",
+        "b t1 work visto",
+      ]);
+    },
+  );
+
+  it("is compared by thread and turn with what is counted now: only what was seen, or is known to have ended", async () => {
+    const w = world({ a: onSpare, b: onSpare, c: onSpare, e: onSpare });
+    for (const hilo of ["a", "b", "c", "d", "e"]) w.begins(hilo);
+    await w.pass();
+    w.logs.e = [...onSpare, completed(4, "t1")];
+    await w.pass();
+    const counted = new Map([
+      ["a", "spare"],
+      ["b", "work"],
+      ["d", "main"],
+      ["e", "spare"],
+      // Counted, and nothing known of it here.
+      ["f", "work"],
+    ]);
+    const same = (x: string, y: string) => x === y;
+    expect(
+      w.corre.differences(
+        w.corre.table(w.now, () => null, []),
+        counted,
+        same,
+      ),
+    ).toEqual([
+      { hilo: "b", turno: "t1", hoy: "work", nueva: "spare" },
+      { hilo: "c", turno: "t1", hoy: null, nueva: "spare" },
+      { hilo: "e", turno: "t1", hoy: "spare", nueva: null },
+    ]);
+    // Two names of one login are one account.
+    expect(
+      w.corre.differences(
+        w.corre.table(w.now, () => null, []),
+        new Map([
+          ["a", "x"],
+          ["b", "x"],
+          ["c", "x"],
+        ]),
+        () => true,
+      ),
+    ).toEqual([]);
   });
 });

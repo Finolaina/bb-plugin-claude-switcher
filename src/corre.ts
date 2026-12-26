@@ -175,3 +175,188 @@ export async function readTurn(
     return { ...turn, cuenta: null, why: text(error) };
   }
 }
+/** How long a turn whose start could not be read counts where it was let go, from the first read that failed. */
+export const UNCHECKED_MS = 10 * 60_000;
+
+/** A turn as `health` tells it. `cuenta`: where it counts; null when nowhere, or when that is not known. */
+export interface Turno {
+  hilo: string;
+  turno: string | null;
+  cuenta: string | null;
+  estado: "reservado" | "visto" | "sin comprobar" | "sin plaza";
+  /** When the turn began, by the log; till it is read, when it was announced (or reserved). */
+  desde: number;
+}
+
+/** A turn counted now on `hoy` and by the log on `nueva`; null: on none, or ended. */
+export interface Diferencia {
+  hilo: string;
+  turno: string | null;
+  hoy: string | null;
+  nueva: string | null;
+}
+
+interface Row {
+  proyecto: string;
+  /** The seat its dispatch took. */
+  reservada: string | null;
+  turno: string | null;
+  /** Where the log says it runs: once set, only another turn or its end takes it away. */
+  cuenta: string | null;
+  desde: number;
+  /** The first read of this turn that did not tell its account: never set again. */
+  fallo: number | null;
+}
+
+/** One thread to read: `row` is what it was then, and `seen` its turn if its account is known. */
+export interface Asked {
+  hilo: string;
+  row: unknown;
+  seen: { turno: string; cuenta: string } | null;
+}
+
+/**
+ * The turns under way and where each runs. A row goes by proof (its end
+ * announced or read in the log, its thread gone), never for missing from a
+ * list. An announcement makes another row, so that what was being read of
+ * the one before is dropped.
+ */
+export class Corre {
+  private readonly rows = new Map<string, Row>();
+  /** The last turn of each thread whose end only the log told. */
+  private readonly ended = new Map<string, string>();
+
+  /** A turn of the thread was announced. `reservada`: the account of the seat its dispatch took. */
+  begins(
+    hilo: string,
+    proyecto: string,
+    reservada: string | null,
+    now: number,
+  ): void {
+    this.ended.delete(hilo);
+    this.rows.set(hilo, {
+      proyecto,
+      reservada,
+      turno: null,
+      cuenta: null,
+      desde: now,
+      fallo: null,
+    });
+  }
+
+  /** bb lists the thread with a turn under way (after a load). */
+  listed(hilo: string, proyecto: string, now: number): void {
+    if (!this.rows.has(hilo)) this.begins(hilo, proyecto, null, now);
+  }
+
+  /** The thread's turn ended, or the thread went. */
+  ends(hilo: string): void {
+    this.rows.delete(hilo);
+    this.ended.delete(hilo);
+  }
+
+  /** What a refresh reads: every row, seen or not. */
+  asked(): Asked[] {
+    return [...this.rows].map(([hilo, row]) => ({
+      hilo,
+      row,
+      seen:
+        row.turno === null || row.cuenta === null
+          ? null
+          : { turno: row.turno, cuenta: row.cuenta },
+    }));
+  }
+
+  /** Everything a refresh read, in one step: nothing sees half of it. */
+  apply(reads: readonly (Asked & { read: TurnRead })[], now: number): void {
+    for (const { hilo, row: asked, read } of reads) {
+      let row = this.rows.get(hilo);
+      if (row === undefined || row !== asked) continue;
+      if (read.kind === "ended") {
+        // With its own turn not known, an end of before it was announced is
+        // the previous turn's: its start is not in the log yet.
+        if (row.turno !== null || read.at > row.desde) {
+          this.rows.delete(hilo);
+          this.ended.set(hilo, read.turno);
+          continue;
+        }
+      } else if (read.kind === "runs") {
+        // Another turn than the one known: neither its seat nor its time.
+        const same = row.turno === null || row.turno === read.turno;
+        row = {
+          ...row,
+          ...(same ? {} : { reservada: null, fallo: null }),
+          turno: read.turno,
+          cuenta: read.cuenta,
+          desde: read.desde,
+        };
+        this.rows.set(hilo, row);
+      }
+      if (row.cuenta === null) row.fallo ??= now;
+    }
+  }
+
+  /** The thread's turn that ended with no announcement, if any. */
+  endedTurn(hilo: string): string | undefined {
+    return this.ended.get(hilo);
+  }
+
+  /**
+   * Every turn, by thread. `home`: the project's account, for a turn not
+   * read and not reserved; `reserved`: the seats reserved for turns not
+   * begun.
+   */
+  table(
+    now: number,
+    home: (proyecto: string) => string | null,
+    reserved: readonly { threadId: string; account: string; at: number }[],
+  ): Turno[] {
+    const out = [...this.rows].map(([hilo, row]): Turno => {
+      const { turno, cuenta, desde, fallo } = row;
+      if (cuenta !== null)
+        return { hilo, turno, cuenta, estado: "visto", desde };
+      if (fallo !== null && now - fallo >= UNCHECKED_MS)
+        return { hilo, turno, cuenta: null, estado: "sin plaza", desde };
+      return {
+        hilo,
+        turno,
+        cuenta: row.reservada ?? home(row.proyecto),
+        estado: "sin comprobar",
+        desde,
+      };
+    });
+    for (const { threadId, account, at } of reserved)
+      if (!this.rows.has(threadId))
+        out.push({
+          hilo: threadId,
+          turno: null,
+          cuenta: account,
+          estado: "reservado",
+          desde: at,
+        });
+    return out.sort((a, b) => (a.hilo < b.hilo ? -1 : 1));
+  }
+
+  /**
+   * The turns `counted` elsewhere (thread → account) than where the log says
+   * they run. Only what is known: one not checked differs from nothing.
+   * `same`: two names of one login are one account.
+   */
+  differences(
+    table: readonly Turno[],
+    counted: ReadonlyMap<string, string>,
+    same: (a: string, b: string) => boolean,
+  ): Diferencia[] {
+    const out: Diferencia[] = [];
+    for (const { hilo, turno, cuenta, estado } of table) {
+      const hoy = counted.get(hilo) ?? null;
+      if (estado === "visto" && (hoy === null || !same(hoy, cuenta!)))
+        out.push({ hilo, turno, hoy, nueva: cuenta });
+    }
+    for (const [hilo, hoy] of counted) {
+      const turno = this.ended.get(hilo);
+      if (turno !== undefined) out.push({ hilo, turno, hoy, nueva: null });
+    }
+    return out;
+  }
+}
