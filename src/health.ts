@@ -7,6 +7,7 @@
 import type { PlanInfo } from "./accounts.js";
 import { DAY_ZONE, zoneOffsetMs, type Pace } from "./pace.js";
 import type { Atasco, Espera, EsperaTeam } from "./atascos.js";
+import type { Diferencia, Turno } from "./corre.js";
 import { opusRoom, teamSpendsFirst, type AccountUsage, type UsageWindow } from "./policy.js";
 
 export const HEALTH_VERSION = 1;
@@ -99,6 +100,13 @@ export interface HealthReport {
    * there within minutes). `maquina` is bb's host id ("" when unknown).
    */
   red: Red[];
+  /**
+   * Where each turn under way runs by bb's log (src/corre.ts), and the ones
+   * counted today on another account. Only looked at: it decides nothing.
+   * `cuenta` is a guess while «sin comprobar». Null till the turns under way
+   * are listed after a load; absent when not given.
+   */
+  corre?: { tabla: (Omit<Turno, "desde"> & { desde: string })[]; diferencias: Diferencia[] } | null;
   cuentas: Array<{
     nombre: string;
     plan: "ultra" | "max" | "team" | "desconocido";
@@ -278,6 +286,8 @@ export function healthReport(input: {
   rechazos?: ReadonlyArray<{ account: string; http: number | null; until: number }>;
   /** See HealthReport.red; times in ms. */
   red?: ReadonlyArray<{ host: string; hostName: string; since: number; until: number; why: string }>;
+  /** See HealthReport.corre. */
+  corre?: { tabla: Turno[]; diferencias: Diferencia[] } | null;
   accounts: HealthAccount[];
   /** The preferred model and the weekly it spends per point of its own window (reserveShare): adds huecoOpus and fablePerdida. */
   reserve?: { model: string; share: number };
@@ -320,6 +330,17 @@ export function healthReport(input: {
       hasta: isoInZone(r.until),
       motivo: r.why,
     })),
+    ...(input.corre === undefined
+      ? {}
+      : {
+          corre:
+            input.corre === null
+              ? null
+              : {
+                  tabla: input.corre.tabla.map((t) => ({ ...t, desde: isoInZone(t.desde) })),
+                  diferencias: input.corre.diferencias,
+                },
+        }),
     cuentas: input.accounts.map((a) => {
       const u = a.usage;
       const whole = u !== null && u.unknown !== true;
@@ -460,6 +481,13 @@ export function healthText(report: HealthReport): string {
       : report.esperandoTeam.map((e) => `esperando Team: ${e.hilo} (${e.modelo}) ${e.minutos} min`)),
     ...report.sinSesion.map((m) => `sin sesión: ${m.cuenta} en ${m.nombreMaquina} hasta ${m.hasta}`),
     ...report.red.map((r) => `red: ${r.nombre} (${r.motivo}) desde ${r.desde} hasta ${r.hasta}`),
+    ...(report.corre === undefined ? [] : [`recuento nuevo (solo mira): ${correText(report.corre)}`]),
     "",
   ].join("\n");
+}
+
+function correText(corre: NonNullable<HealthReport["corre"]> | null): string {
+  if (corre === null) return "los turnos en marcha no se han leído todavía";
+  const n = (estado: Turno["estado"]) => corre.tabla.filter((t) => t.estado === estado).length;
+  return `${n("visto")} vistos, ${n("sin comprobar")} sin comprobar, ${n("sin plaza")} sin plaza, ${corre.diferencias.length} distintos`;
 }

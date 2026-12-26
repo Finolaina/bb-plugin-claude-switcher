@@ -7,6 +7,7 @@ import {
   isoInZone,
   type HealthAccount,
 } from "./health.js";
+import type { Turno } from "./corre.js";
 import { parseUsage } from "./usage.js";
 import type { AccountUsage } from "./policy.js";
 
@@ -611,5 +612,62 @@ describe("health: semanalPorGastar at its edges (R3-002, R3-003)", () => {
 
   it("a weekly read over 100 %: 0, never below", () => {
     expect(report([team("tO", 104, 3 * H)]).cuentas[0]).toMatchObject({ gastaAntes: false, semanalPorGastar: 0 });
+  });
+});
+
+// The rediseño's delivery 2 (docs/rediseno-2026-12-26/PLAN.md): where each
+// turn runs by bb's log, beside what is counted today.
+describe("health: where each turn runs by bb's log (corre)", () => {
+  const base = {
+    measured: NOW,
+    dayStartHour: 9,
+    holdsBackground: true,
+    atascos: [],
+    esperandoTeam: [],
+    accounts: [],
+  };
+  const turno = (hilo: string, estado: Turno["estado"], cuenta: string | null = "aitor"): Turno => ({
+    hilo,
+    turno: estado === "reservado" ? null : "t1",
+    cuenta,
+    estado,
+    desde: NOW,
+  });
+  const line = (corre: Parameters<typeof healthReport>[0]["corre"]) =>
+    healthText(healthReport({ ...base, corre }))
+      .split("\n")
+      .filter((l) => l.startsWith("recuento nuevo"));
+
+  it("the table with its times, the differences, and one line of the text with how many", () => {
+    const corre = {
+      tabla: [
+        turno("a", "visto"),
+        turno("b", "visto"),
+        turno("c", "sin comprobar"),
+        turno("d", "sin plaza", null),
+        turno("e", "reservado"),
+      ],
+      diferencias: [{ hilo: "b", turno: "t1", hoy: "team1", nueva: "aitor" }],
+    };
+    const report = healthReport({ ...base, corre });
+    expect(report.corre?.tabla[0]).toEqual({
+      hilo: "a",
+      turno: "t1",
+      cuenta: "aitor",
+      estado: "visto",
+      desde: "2026-10-30T21:55:58+01:00",
+    });
+    expect(report.corre?.tabla).toHaveLength(5);
+    expect(report.corre?.diferencias).toEqual(corre.diferencias);
+    expect(line(corre)).toEqual([
+      "recuento nuevo (solo mira): 2 vistos, 1 sin comprobar, 1 sin plaza, 1 distintos",
+    ]);
+  });
+
+  it("with the turns under way not listed yet it says so, never none; not given, it is not there", () => {
+    expect(healthReport({ ...base, corre: null }).corre).toBeNull();
+    expect(line(null)).toEqual(["recuento nuevo (solo mira): los turnos en marcha no se han leído todavía"]);
+    expect(healthReport(base)).not.toHaveProperty("corre");
+    expect(line(undefined)).toEqual([]);
   });
 });
