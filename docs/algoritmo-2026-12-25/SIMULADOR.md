@@ -114,6 +114,69 @@ demandas (17 con el peso «mitad», ×0,7 a ×1,5, y 9 con el «normal», ×0,6 
 - Lo que aguanta una Team, de las muestras del plugin del 19 al 26-dic: un hilo gasta de media 5-6 puntos de sesión por hora (3,6 el
   25-dic). Con 1 hilo, 4,1 puntos por hora; con 2, 10,5 (52 en 5 h); con 3, 19,4 (97 en 5 h). Dos hilos caben; tres rozan el tope.
 
+## Fecha primero (2026-12-28, no se construye)
+
+Encargo de thr_2a857hgswg, por palabras de Aitor del 2026-12-28 («el switcher tiene que priorizar las cuentas que van a acabar
+antes»). Decidido no construirlo, ni entero ni recortado (thr_2a857hgswg, 2026-12-28): la vara era que la primera cuenta que caduca
+perdiera claramente menos sin subir los cortes más de un 5 %, y ninguna variante la cumple. Todo es cuenta nuestra, salvo lo marcado
+como real.
+
+- **Fecha primero:** un hilo nuevo o frío va a la cuenta que antes se renueva entre las que pueden sin riesgo de corte. Los calientes, como hoy.
+- **Solo Ultra, tope N h:** lo mismo solo entre las Ultra, y no entra otro hilo si con él la cuenta se vaciaría en menos de N h; una Team
+  sin sobrante va detrás.
+- **Primera:** puntos que pierde la primera cuenta que caduca con un día o más por delante. **Perdido:** la suma, en puntos de Ultra.
+- Cada demanda se repite con los hilos corridos al azar hasta ±2 h. «±» es el margen del 95 % de la diferencia con «hoy».
+
+| Caso                                                                        | Variante                          | Primera | Perdido | Cortes (Team) | Cortes, diferencia | Traslados con caché |
+| --------------------------------------------------------------------------- | --------------------------------- | ------- | ------- | ------------- | ------------------ | ------------------- |
+| mitad, 34 pruebas                                                           | **hoy (0.3.5)**                   | **5,9** | **464** | **30 (19)**   |                    | **643**             |
+|                                                                             | fecha primero                     | 3,2     | 440     | 89 (30)       | +193 % ± 29        | 986                 |
+|                                                                             | solo Ultra, tope 8 h              | 3,9     | 459     | 42 (18)       | +40 % ± 12         | 627                 |
+|                                                                             | solo Ultra, tope 12 h             | 4,3     | 460     | 37 (18)       | +22 % ± 12         | 572                 |
+|                                                                             | solo Ultra, tope 24 h             | 5,7     | 464     | 30 (17)       | 0 % ± 14           | 612                 |
+| normal, 27 pruebas                                                          | **hoy (0.3.5)**                   | **1,9** | **266** | **51 (36)**   |                    | **396**             |
+|                                                                             | fecha primero                     | 0,3     | 251     | 144 (61)      | +183 % ± 39        | 647                 |
+|                                                                             | solo Ultra, tope 8 h              | 0,8     | 277     | 68 (41)       | +33 % ± 24         | 366                 |
+|                                                                             | solo Ultra, tope 12 h             | 0,8     | 274     | 59 (38)       | +16 % ± 20         | 370                 |
+|                                                                             | solo Ultra, tope 24 h             | 0,7     | 274     | 57 (41)       | +13 % ± 22         | 388                 |
+| estado real del 28-dic a las 17:07, demanda ×2,5, con fijaciones, 3 pruebas | **hoy (0.3.5)**                   | **0**   | **2**   | **278 (169)** |                    | **590**             |
+|                                                                             | fecha primero                     | 0       | 0       | 392 (267)     | +41 % ± 7          | 1.180               |
+|                                                                             | solo Ultra, tope 8 h              | 0       | 1       | 348 (243)     | +25 % ± 14         | 752                 |
+|                                                                             | solo Ultra, tope 12 h (2 pruebas) | 0       | 2       | 338 (234)     | +26 % ± 8          | 659                 |
+
+En mitad y normal, los cortes de más salen sobre todo de las Ultra que llegan al 100 % con muchos hilos dentro; en el estado real, de
+las Team. Desde ese estado, `viaulab` (32 h para renovarse) se gasta entera también con las reglas de hoy.
+
+**Lo que pierde cada Team en su reinicio**, en puntos de su propia semana. «Último momento»: con sobrante, una Team cuenta desde la hora
+en que ya no daría tiempo a gastarla (10,5 puntos por sesión de 5 h).
+
+| Caso                     | Variante       | team1 | team2  | team3 | team4  | team5 |
+| ------------------------ | -------------- | ----- | ------ | ----- | ------ | ----- |
+| mitad                    | hoy            | 15    | 52     | 36    | 52     | 22    |
+|                          | fecha primero  | 11    | 56     | 41    | 56     | 15    |
+| normal                   | hoy            | 14    | 34     | 23    | 37     | 19    |
+|                          | fecha primero  | 15    | 39     | 28    | 41     | 20    |
+| 26 al 28-dic, demanda ×3 | **real**       | –     | **31** | –     | **44** | –     |
+|                          | hoy            | –     | 34     | –     | 41     | –     |
+|                          | fecha primero  | –     | 38     | –     | 42     | –     |
+|                          | último momento | –     | 11     | –     | 16     | –     |
+
+Con «último momento», las Team pierden 27 en vez de 75 y las Ultra 46 en vez de 17: en puntos de Ultra, 60 frente a 57. Fecha primero
+pierde ahí 48, con el doble de cortes (22 frente a 11).
+
+**Contraste con lo que pasó.** Arrancado en el estado real del 26-dic a las 16:49 (6 semillas; 12 para «hoy»), puntos perdidos en cada reinicio:
+
+|              | aitor | finoafiliado | ganaresenas | joytorm | team2 | team4 |
+| ------------ | ----- | ------------ | ----------- | ------- | ----- | ----- |
+| simulado, ×3 | 1     | 9            | 6           | 0       | 34    | 41    |
+| real         | 1     | 0            | 0           | 2       | 31    | 44    |
+
+El ×3 se eligió porque era el que casaba. Para simular el presente hay que usar esa demanda, no ×1: del 26 al 28 se gastaron unos 11
+puntos de Ultra por hora (lecturas del plugin), y a ese ritmo no sobra cuota.
+
+Techos: los turnos que arranca el propio proceso se reparten como mensajes, y en la realidad se quedan en su cuenta; con el estado real y
+×3 las pruebas agotaron el tiempo, y con ×2,5 hay pocas.
+
 ## Lo que no ve
 
 Los turnos son los que hubo: no ve los que se habrían lanzado de haber más sitio. Las lecturas de uso llegan cada 5 min,
